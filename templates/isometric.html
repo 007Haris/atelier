@@ -1,0 +1,82 @@
+<!doctype html>
+<!-- Atelier scene: isometric low-poly world in three.js (orthographic camera, flat shading).
+     Good for tiny cities, rooms, islands, game-style illustrations, explainer art. -->
+<html>
+<head>
+<meta charset="utf-8">
+<style>html, body { margin: 0; overflow: hidden; } canvas { display: block; }</style>
+<script type="importmap">
+{ "imports": { "three": "/_atelier/three/three.module.js", "three/addons/": "/_atelier/three/addons/" } }
+</script>
+</head>
+<body>
+<script type="module">
+import * as THREE from "three";
+import { rng, fbm } from "/_atelier/atelier.js";
+
+window.atelier = {
+  render({ w, h, seed }) {
+    const r = rng(seed);
+    const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, preserveDrawingBuffer: true });
+    renderer.setPixelRatio(window.devicePixelRatio);
+    renderer.setSize(w, h);
+    renderer.shadowMap.enabled = true;
+    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    document.body.appendChild(renderer.domElement);
+
+    const scene = new THREE.Scene();
+    scene.background = new THREE.Color("#bfe3f2");
+
+    // true isometric: orthographic camera on the (1,1,1) diagonal
+    const aspect = w / h, vh = Math.max(11, 15 / aspect); // fits the island at any aspect ratio
+    const half = [vh * aspect, vh];
+    const camera = new THREE.OrthographicCamera(-half[0] / 2, half[0] / 2, half[1] / 2, -half[1] / 2, 0.1, 200);
+    camera.position.set(20, 20, 20);
+    camera.lookAt(0, 0, 0);
+
+    scene.add(new THREE.HemisphereLight("#ffffff", "#7a8fa6", 1.6));
+    const sun = new THREE.DirectionalLight("#fff3dd", 2.4);
+    sun.position.set(12, 20, 6);
+    sun.castShadow = true;
+    sun.shadow.mapSize.set(2048, 2048);
+    Object.assign(sun.shadow.camera, { left: -12, right: 12, top: 12, bottom: -12 });
+    scene.add(sun);
+
+    const mat = (c) => new THREE.MeshLambertMaterial({ color: c, flatShading: true });
+    const box = (x, y, z, sx, sy, sz, c) => {
+      const m = new THREE.Mesh(new THREE.BoxGeometry(sx, sy, sz), mat(c));
+      m.position.set(x, y + sy / 2, z);
+      m.castShadow = m.receiveShadow = true;
+      scene.add(m);
+      return m;
+    };
+
+    // island base
+    box(0, -1.2, 0, 9, 1.2, 9, "#8b5e3c");
+    box(0, -0.2, 0, 9, 0.2, 9, "#7fb069");
+
+    // terrain blocks, buildings and trees from noise
+    const roofs = ["#e76f51", "#f4a261", "#e9c46a", "#2a9d8f", "#ffffff"];
+    for (let gx = -4; gx <= 4; gx++) {
+      for (let gz = -4; gz <= 4; gz++) {
+        const n = fbm(gx * 0.25, gz * 0.25, seed, 3);
+        if (n > 0.18) {
+          const ht = r.range(0.8, 2.6);
+          box(gx, 0, gz, 0.8, ht, 0.8, "#f1e3d3");
+          box(gx, ht, gz, 0.86, 0.15, 0.86, r.pick(roofs));
+        } else if (n < -0.12 && r.chance(0.7)) {
+          box(gx, 0, gz, 0.18, 0.4, 0.18, "#6b4226");
+          const cone = new THREE.Mesh(new THREE.ConeGeometry(0.38, 0.9, 6), mat(r.pick(["#2d6a4f", "#40916c", "#52b788"])));
+          cone.position.set(gx, 0.85, gz);
+          cone.castShadow = true;
+          scene.add(cone);
+        }
+      }
+    }
+
+    renderer.render(scene, camera);
+  },
+};
+</script>
+</body>
+</html>

@@ -1,0 +1,44 @@
+<!doctype html>
+<!-- Atelier scene: SVG. Flat illustration, icons, logos, diagrams, crisp vector shapes.
+     Build the SVG in render() so it fits any size. Use a viewBox and let it scale. -->
+<html>
+<head>
+<meta charset="utf-8">
+<style>html, body { margin: 0; overflow: hidden; } svg { display: block; }</style>
+</head>
+<body>
+<script type="module">
+import { rng } from "/_atelier/atelier.js";
+
+window.atelier = {
+  render({ w, h, seed }) {
+    const r = rng(seed);
+    const W = 1000, H = Math.round(1000 * h / w); // design in a 1000-wide viewBox
+    const ridge = (base, amp, n) => {
+      let d = `M0 ${H}`;
+      for (let i = 0; i <= n; i++) d += ` L${(i / n) * W} ${base - r() * amp}`;
+      return d + ` L${W} ${H} Z`;
+    };
+    const sunX = r.range(0.25, 0.75) * W, sunY = H * 0.42;
+    document.body.innerHTML = `
+<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}" viewBox="0 0 ${W} ${H}" preserveAspectRatio="xMidYMid slice">
+  <defs>
+    <linearGradient id="sky" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ffb26b"/><stop offset="0.6" stop-color="#ff7b54"/><stop offset="1" stop-color="#7a3e65"/>
+    </linearGradient>
+  </defs>
+  <rect width="${W}" height="${H}" fill="url(#sky)"/>
+  <circle cx="${sunX}" cy="${sunY}" r="${H * 0.16}" fill="#fff1c1" opacity="0.95"/>
+  <path d="${ridge(H * 0.62, H * 0.18, 9)}" fill="#c45a63"/>
+  <path d="${ridge(H * 0.74, H * 0.14, 14)}" fill="#8e3b5d"/>
+  <path d="${ridge(H * 0.86, H * 0.10, 22)}" fill="#4b2142"/>
+  ${Array.from({ length: 5 }, () => {
+    const bx = r() * W, by = r.range(0.12, 0.3) * H, s = r.range(6, 12);
+    return `<path d="M${bx - s} ${by} q${s / 2} ${-s / 2} ${s} 0 q${s / 2} ${-s / 2} ${s} 0" fill="none" stroke="#4b2142" stroke-width="2" stroke-linecap="round"/>`;
+  }).join("")}
+</svg>`;
+  },
+};
+</script>
+</body>
+</html>

@@ -1,0 +1,88 @@
+<!doctype html>
+<!-- Atelier scene: three.js 3D. Studio-lit objects with soft shadows, reflections and optional bloom.
+     three.js r187 is bundled: import from "three" and "three/addons/...". No internet needed.
+     Text over 3D: put HTML on top of the canvas (see .title below); it is captured too. -->
+<html>
+<head>
+<meta charset="utf-8">
+<style>
+  html, body { margin: 0; overflow: hidden; background: transparent; }
+  canvas { display: block; }
+  .title { position: absolute; left: 6vmin; bottom: 6vmin; font: 800 7vmin/1 system-ui, sans-serif;
+           color: #1d1d1f; letter-spacing: -0.02em; }
+</style>
+<script type="importmap">
+{ "imports": { "three": "/_atelier/three/three.module.js", "three/addons/": "/_atelier/three/addons/" } }
+</script>
+</head>
+<body>
+<div class="title">Studio</div>
+<script type="module">
+import * as THREE from "three";
+import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
+import { RoundedBoxGeometry } from "three/addons/geometries/RoundedBoxGeometry.js";
+import { rng } from "/_atelier/atelier.js";
+
+window.atelier = {
+  render({ w, h, seed, t }) {
+    const r = rng(seed);
+    const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, preserveDrawingBuffer: true });
+    renderer.setPixelRatio(window.devicePixelRatio);
+    renderer.setSize(w, h);
+    renderer.shadowMap.enabled = true;
+    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    renderer.toneMappingExposure = 1.0;
+    document.body.appendChild(renderer.domElement);
+
+    const scene = new THREE.Scene();
+    scene.background = new THREE.Color("#eeeae4"); // remove for --transparent
+    const pmrem = new THREE.PMREMGenerator(renderer);
+    scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture; // soft studio reflections
+
+    const camera = new THREE.PerspectiveCamera(35, w / h, 0.1, 100);
+    const fit = Math.max(1, 1.3 / (w / h)); // pull back on tall images so the subject still fits
+    camera.position.set(4.5 * fit, 3.2 * fit, 6 * fit);
+    camera.lookAt(0, 0.6, 0);
+
+    const key = new THREE.DirectionalLight("#ffffff", 2.2);
+    key.position.set(4, 8, 5);
+    key.castShadow = true;
+    key.shadow.mapSize.set(2048, 2048);
+    key.shadow.radius = 6;
+    key.shadow.camera.left = key.shadow.camera.bottom = -5;
+    key.shadow.camera.right = key.shadow.camera.top = 5;
+    scene.add(key);
+
+    const floor = new THREE.Mesh(new THREE.PlaneGeometry(40, 40), new THREE.ShadowMaterial({ opacity: 0.18 }));
+    floor.rotation.x = -Math.PI / 2;
+    floor.receiveShadow = true;
+    scene.add(floor);
+
+    const colours = ["#ff6b6b", "#4ecdc4", "#ffd166", "#5e60ce", "#06d6a0"];
+    const hero = new THREE.Mesh(
+      new THREE.TorusKnotGeometry(0.75, 0.26, 256, 48),
+      new THREE.MeshPhysicalMaterial({ color: r.pick(colours), roughness: 0.25, metalness: 0.0,
+                                       clearcoat: 1, clearcoatRoughness: 0.1 }));
+    hero.position.y = 1.35;
+    hero.rotation.set(r() * 3, r() * 3 + t, 0);
+    hero.castShadow = true;
+    scene.add(hero);
+
+    for (let i = 0; i < 5; i++) {
+      const s = r.range(0.35, 0.6);
+      const box = new THREE.Mesh(new RoundedBoxGeometry(s, s, s, 6, s * 0.18),
+        new THREE.MeshStandardMaterial({ color: r.pick(colours), roughness: 0.55 }));
+      const a = (i / 5) * Math.PI * 2 + r() * 0.5;
+      box.position.set(Math.cos(a) * 2.2, s / 2, Math.sin(a) * 2.2);
+      box.rotation.y = r() * Math.PI;
+      box.castShadow = true;
+      scene.add(box);
+    }
+
+    renderer.render(scene, camera);
+  },
+};
+</script>
+</body>
+</html>

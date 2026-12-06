@@ -1,0 +1,511 @@
+#!/usr/bin/env python3
+"""Atelier: make 2D and 3D images from code in Claude Code.
+
+Python 3.8+ standard library plus Chrome or Chromium. No API keys, no npm, no internet.
+A scene is one HTML file (canvas, SVG, HTML/CSS or three.js) that defines
+window.atelier.render({w, h, seed, t, scale}). Atelier opens it in headless Chrome at the
+exact size and saves PNG, JPEG or WebP, plus a JSON sidecar holding the source and settings.
+
+  render   scene.html -> image(s), with checks for errors, blank output and cut-off text
+  new      copy a starter template (canvas2d, svg, poster, three, isometric)
+  presets  list size presets
+  doctor   show the Chrome Atelier will use
+"""
+import argparse
+import base64
+import datetime
+import json
+import os
+import re
+import shutil
+import socket
+import struct
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from functools import partial
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+LIB = ROOT / "lib"
+TEMPLATES = ROOT / "templates"
+MAX_SIDE = 16384  # Chrome's largest texture; screenshots beyond this fail or come back blank
+PRESETS = {
+    "youtube-thumbnail": (1280, 720), "og-image": (1200, 630), "twitter-post": (1600, 900),
+    "instagram-post": (1080, 1080), "instagram-portrait": (1080, 1350), "story": (1080, 1920),
+    "tiktok": (1080, 1920), "pinterest": (1000, 1500), "linkedin-banner": (1584, 396),
+    "youtube-banner": (2560, 1440), "hd": (1920, 1080), "4k": (3840, 2160),
+    "desktop-wallpaper": (3840, 2160), "phone-wallpaper": (1170, 2532), "square": (2048, 2048),
+    "icon": (1024, 1024), "logo": (1024, 1024), "favicon": (512, 512), "avatar": (800, 800),
+    "a4": (2480, 3508), "a4-landscape": (3508, 2480), "letter": (2550, 3300),
+    "poster": (3600, 5400), "slide": (1920, 1080),
+}
+FORMATS = {".png": "png", ".jpg": "jpeg", ".jpeg": "jpeg", ".webp": "webp"}
+EXT = {"png": ".png", "jpeg": ".jpg", "webp": ".webp"}
+
+
+def die(msg, code=1):
+    print(f"atelier: {msg}", file=sys.stderr)
+    sys.exit(code)
+
+
+def warn(msg):
+    print(f"atelier: warning: {msg}", file=sys.stderr)
+
+
+def sidecar(image):
+    """x.png -> x.png.json (named after the full file name so x.png and x.jpg never share one)."""
+    return image.with_name(image.name + ".json")
+
+
+def unique(path):
+    """Never overwrite: a taken name gets -2, -3, ... (checked for the image and its .json)."""
+    path = Path(path)
+    for k in range(1, 10000):
+        p = path if k == 1 else path.with_name(f"{path.stem}-{k}{path.suffix}")
+        if not p.exists() and not sidecar(p).exists():
+            return p
+    die(f"no free file name for {path}")
+
+
+def http(url, data=None, headers=None, timeout=600):
+    req = urllib.request.Request(url, data=data, headers=headers or {})
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            return r.read()
+    except urllib.error.HTTPError as e:
+        die(f"HTTP {e.code} from {url.split('?')[0]}: {e.read().decode('utf-8', 'replace')[:2000]}")
+    except urllib.error.URLError as e:
+        die(f"cannot reach {url.split('?')[0]}: {e.reason}")
+
+
+
+# ---------------------------------------------------------------- Chrome DevTools (minimal WebSocket client)
+
+class WS:
+    def __init__(self, url):
+        u = urllib.parse.urlparse(url)
+        self.s = socket.create_connection((u.hostname, u.port), timeout=float(os.environ.get("ATELIER_TIMEOUT", 120)))
+        key = base64.b64encode(os.urandom(16)).decode()
+        self.s.sendall((f"GET {u.path} HTTP/1.1\r\nHost: {u.hostname}:{u.port}\r\nUpgrade: websocket\r\n"
+                        f"Connection: Upgrade\r\nSec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\n\r\n").encode())
+        self.buf = b""
+        while b"\r\n\r\n" not in self.buf:
+            chunk = self.s.recv(4096)
+            if not chunk:
+                die("Chrome closed the DevTools connection during handshake")
+            self.buf += chunk
+        head, self.buf = self.buf.split(b"\r\n\r\n", 1)
+        if b" 101 " not in head.split(b"\r\n")[0]:
+            die(f"DevTools handshake failed: {head[:200]!r}")
+
+    def _read(self, n):
+        parts, have = [self.buf], len(self.buf)
+        while have < n:
+            chunk = self.s.recv(min(1 << 20, max(65536, n - have)))
+            if not chunk:
+                die("Chrome closed the DevTools connection (did the page crash?)")
+            parts.append(chunk)
+            have += len(chunk)
+        data = b"".join(parts)
+        self.buf = data[n:]
+        return data[:n]
+
+    def send(self, text):
+        data = text.encode()
+        n = len(data)
+        head = bytearray([0x81])
+        if n < 126:
+            head.append(0x80 | n)
+        elif n < 65536:
+            head += bytes([0x80 | 126]) + struct.pack(">H", n)
+        else:
+            head += bytes([0x80 | 127]) + struct.pack(">Q", n)
+        mask = os.urandom(4)
+        body = (int.from_bytes(data, "big") ^ int.from_bytes((mask * (n // 4 + 1))[:n], "big")).to_bytes(n, "big") if n else b""
+        self.s.sendall(bytes(head) + mask + body)
+
+    def recv(self):
+        parts = []
+        while True:
+            b0, b1 = self._read(2)
+            n = b1 & 0x7F
+            if n == 126:
+                n = struct.unpack(">H", self._read(2))[0]
+            elif n == 127:
+                n = struct.unpack(">Q", self._read(8))[0]
+            mask = self._read(4) if b1 & 0x80 else None
+            payload = self._read(n)
+            if mask:
+                payload = bytes(b ^ mask[i & 3] for i, b in enumerate(payload))
+            op = b0 & 0x0F
+            if op == 8:
+                die("Chrome closed the DevTools connection")
+            if op >= 8:
+                continue
+            parts.append(payload)
+            if b0 & 0x80:
+                return b"".join(parts).decode("utf-8", "replace")
+
+
+def find_chrome():
+    env = os.environ.get("ATELIER_CHROME")
+    if env:
+        return env
+    for name in ("google-chrome", "google-chrome-stable", "chromium", "chromium-browser", "chrome", "microsoft-edge"):
+        if shutil.which(name):
+            return shutil.which(name)
+    for p in ("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+              "/Applications/Chromium.app/Contents/MacOS/Chromium"):
+        if os.path.exists(p):
+            return p
+    die("Chrome or Chromium not found. Install it or set ATELIER_CHROME to its path.", 2)
+
+
+class Chrome:
+    def __init__(self, w, h):
+        self.dir = tempfile.mkdtemp(prefix="atelier-chrome-")
+        self.proc = subprocess.Popen(
+            [find_chrome(), "--headless=new", "--remote-debugging-port=0", f"--user-data-dir={self.dir}",
+             "--no-first-run", "--no-default-browser-check", "--hide-scrollbars", "--mute-audio",
+             "--enable-unsafe-swiftshader", "--disable-background-timer-throttling",
+             "--disable-renderer-backgrounding", "--disable-backgrounding-occluded-windows",
+             f"--window-size={max(w, 800)},{max(h, 600)}", "about:blank"],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.errors, self.n = [], 0
+        port_file, deadline = Path(self.dir) / "DevToolsActivePort", time.time() + 30
+        try:
+            while not (port_file.exists() and port_file.read_text().strip()):
+                if self.proc.poll() is not None:
+                    die(f"Chrome exited at startup (code {self.proc.returncode})")
+                if time.time() > deadline:
+                    die("Chrome did not start within 30s")
+                time.sleep(0.1)
+            port = port_file.read_text().split()[0]
+            for _ in range(50):
+                pages = json.loads(http(f"http://127.0.0.1:{port}/json/list", timeout=10))
+                page = next((p for p in pages if p.get("type") == "page"), None)
+                if page:
+                    break
+                time.sleep(0.1)
+            else:
+                die("Chrome started without a page")
+            self.ws = WS(page["webSocketDebuggerUrl"])
+        except BaseException:
+            self.close()
+            raise
+
+    def call(self, method, **params):
+        self.n += 1
+        self.ws.send(json.dumps({"id": self.n, "method": method, "params": params}))
+        while True:
+            m = json.loads(self.ws.recv())
+            if m.get("id") == self.n:
+                if "error" in m:
+                    die(f"DevTools {method} failed: {m['error'].get('message')}")
+                return m.get("result", {})
+            ev, p = m.get("method"), m.get("params", {})
+            if ev == "Runtime.exceptionThrown":
+                d = p.get("exceptionDetails", {})
+                self.errors.append((d.get("exception") or {}).get("description") or d.get("text", ""))
+            elif ev == "Runtime.consoleAPICalled" and p.get("type") == "error":
+                self.errors.append(" ".join(str(x.get("value", x.get("description", ""))) for x in p.get("args", [])))
+            elif (ev == "Log.entryAdded" and p.get("entry", {}).get("level") == "error"
+                  and not p["entry"].get("url", "").endswith("/favicon.ico")):
+                e = p["entry"]
+                self.errors.append(f"{e.get('text', '')} {e.get('url', '')}".strip())
+
+    def eval(self, expr):
+        r = self.call("Runtime.evaluate", expression=expr, awaitPromise=True, returnByValue=True)
+        if "exceptionDetails" in r:
+            d = r["exceptionDetails"]
+            die("scene error: " + ((d.get("exception") or {}).get("description") or d.get("text", "")))
+        return r.get("result", {}).get("value")
+
+    def page_errors(self):
+        return ("\npage errors:\n  " + "\n  ".join(self.errors[-10:])) if self.errors else ""
+
+    def close(self):
+        try:
+            self.proc.terminate()
+            self.proc.wait(10)
+        except Exception:
+            self.proc.kill()
+        shutil.rmtree(self.dir, ignore_errors=True)
+
+
+
+
+class Handler(SimpleHTTPRequestHandler):
+    """Serves the scene's folder, /_atelier/ from the skill's lib/, and /_out/N for checking renders."""
+    extensions_map = {**SimpleHTTPRequestHandler.extensions_map, ".js": "text/javascript", ".mjs": "text/javascript",
+                      ".wasm": "application/wasm", ".glb": "model/gltf-binary", ".json": "application/json",
+                      ".svg": "image/svg+xml"}
+    outputs = {}
+
+    def translate_path(self, path):
+        p = urllib.parse.unquote(urllib.parse.urlsplit(path).path)
+        if p.startswith("/_atelier/"):
+            target = (LIB / p[len("/_atelier/"):]).resolve()
+            return str(target) if LIB in target.parents else str(LIB / "__nope__")
+        if p.startswith("/_out/"):
+            return str(self.outputs.get(p[len("/_out/"):], LIB / "__nope__"))
+        return super().translate_path(path)
+
+    def end_headers(self):
+        self.send_header("Cache-Control", "no-store")
+        super().end_headers()
+
+    def log_message(self, *a):
+        pass
+
+
+# Runs in the page after the screenshot: fetches the saved image back and measures it.
+ANALYZE = """(async (url) => {
+  const bmp = await createImageBitmap(await (await fetch(url)).blob());
+  const W = bmp.width, H = bmp.height, s = 96;
+  const c = new OffscreenCanvas(s, s), x = c.getContext('2d', {willReadFrequently: true});
+  x.drawImage(bmp, 0, 0, s, s);
+  const d = x.getImageData(0, 0, s, s).data;
+  let aMax = 0, n = 0, sum = 0, sum2 = 0, lo = [255,255,255], hi = [0,0,0];
+  const cols = new Set();
+  for (let i = 0; i < d.length; i += 4) {
+    const a = d[i+3]; aMax = Math.max(aMax, a);
+    if (a < 8) continue;
+    n++;
+    const L = 0.2126*d[i] + 0.7152*d[i+1] + 0.0722*d[i+2];
+    sum += L; sum2 += L*L;
+    for (let k = 0; k < 3; k++) { lo[k] = Math.min(lo[k], d[i+k]); hi[k] = Math.max(hi[k], d[i+k]); }
+    cols.add((d[i]>>4)<<8 | (d[i+1]>>4)<<4 | (d[i+2]>>4));
+  }
+  const mean = n ? sum/n : 0;
+  return {w: W, h: H, alphaMax: aMax, opaqueShare: n/(s*s), mean: Math.round(mean),
+          spread: Math.round(Math.sqrt(Math.max(0, n ? sum2/n - mean*mean : 0))),
+          range: Math.max(hi[0]-lo[0], hi[1]-lo[1], hi[2]-lo[2]), colours: cols.size};
+})"""
+
+# Finds text that is cut off by the image edge, and pages bigger than the image.
+OVERFLOW = """(() => {
+  const W = innerWidth, H = innerHeight, out = [], de = document.documentElement;
+  if (de.scrollWidth > W + 1 || de.scrollHeight > H + 1)
+    out.push(`page is ${de.scrollWidth}x${de.scrollHeight} but the image is ${W}x${H}: content past the edge is lost (set body margin:0, overflow:hidden?)`);
+  const walker = document.createTreeWalker(document.body || de, NodeFilter.SHOW_TEXT);
+  const seen = new Set();
+  while (walker.nextNode() && out.length < 6) {
+    const node = walker.currentNode, el = node.parentElement;
+    if (!el || seen.has(el) || !node.textContent.trim() || ['SCRIPT','STYLE'].includes(el.tagName)) continue;
+    seen.add(el);
+    const cs = getComputedStyle(el);
+    if (cs.display === 'none' || cs.visibility === 'hidden' || +cs.opacity === 0) continue;
+    const range = document.createRange(); range.selectNodeContents(node);
+    const r = range.getBoundingClientRect();
+    if (!r.width || !r.height) continue;
+    if (r.left < -1 || r.top < -1 || r.right > W + 1 || r.bottom > H + 1)
+      out.push(`text cut off at the edge: "${node.textContent.trim().slice(0, 40)}" at ${Math.round(r.left)},${Math.round(r.top)} ${Math.round(r.width)}x${Math.round(r.height)}`);
+    else if (el.scrollWidth > el.clientWidth + 1 && /hidden|clip/.test(cs.overflowX + cs.overflow))
+      out.push(`text clipped by its box: "${node.textContent.trim().slice(0, 40)}"`);
+  }
+  return out;
+})()"""
+
+
+def parse_size(text):
+    text = text.strip().lower()
+    if text in PRESETS:
+        return PRESETS[text]
+    m = re.fullmatch(r"(\d+)\s*[x×]\s*(\d+)", text)
+    if not m:
+        die(f"bad --size {text!r}: use WIDTHxHEIGHT (e.g. 1920x1080) or a preset ({', '.join(PRESETS)})", 2)
+    return int(m.group(1)), int(m.group(2))
+
+
+def problems_from(stats, transparent):
+    p = []
+    if stats["alphaMax"] < 8:
+        p.append("image is fully transparent: nothing was drawn")
+    elif stats["opaqueShare"] < 0.98:
+        pass  # shapes on a transparent background: one colour is fine (silhouettes, icons)
+    elif stats["range"] <= 6:
+        p.append(f"image is one flat colour (mean brightness {stats['mean']}): the scene probably drew nothing")
+    elif stats["colours"] <= 2 and stats["spread"] < 4:
+        p.append("image is almost one colour: check the scene drew what you expected")
+    if transparent and stats["opaqueShare"] > 0.999:
+        p.append("asked for a transparent background but the image is fully opaque (the scene paints a background)")
+    return p
+
+
+def render(scene, jobs, w, h, scale, fmt, quality, transparent, timeout):
+    """jobs: list of (out_path, seed, t). Renders each, returns a list of result dicts."""
+    scene = Path(scene).resolve()
+    if not scene.is_file():
+        die(f"no such scene: {scene}", 2)
+    source = scene.read_text("utf-8", "replace")
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), partial(Handler, directory=str(scene.parent)))
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    chrome = Chrome(w, h)
+    results = []
+    try:
+        for domain in ("Runtime", "Log", "Page"):
+            chrome.call(f"{domain}.enable")
+        chrome.call("Emulation.setDeviceMetricsOverride", width=w, height=h, deviceScaleFactor=scale, mobile=False)
+        if transparent:
+            chrome.call("Emulation.setDefaultBackgroundColorOverride", color={"r": 0, "g": 0, "b": 0, "a": 0})
+        for i, (out, seed, t) in enumerate(jobs):
+            chrome.errors = []
+            params = {"w": w, "h": h, "seed": seed, "t": t, "scale": scale}
+            q = urllib.parse.urlencode(params)
+            chrome.call("Page.navigate", url=f"http://127.0.0.1:{srv.server_port}/{urllib.parse.quote(scene.name)}?{q}")
+            deadline = time.time() + timeout
+            while not chrome.eval("document.readyState === 'complete' && "
+                                  "typeof (window.atelier || {}).render === 'function'"):
+                if time.time() > deadline:
+                    die(f"{scene.name} never defined window.atelier.render() within {timeout:g}s{chrome.page_errors()}")
+                time.sleep(0.1)
+            chrome.eval(f"Promise.resolve(window.atelier.render({json.dumps(params)}))"
+                        ".then(() => document.fonts.ready)"
+                        ".then(() => Promise.all([...document.images].map(i => i.decode().catch(() => {}))))"
+                        ".then(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(() => r(true)))))")
+            cut = chrome.eval(OVERFLOW) or []
+            shot = {"format": fmt, "fromSurface": True}
+            if fmt != "png":
+                shot["quality"] = quality
+            data = base64.b64decode(chrome.call("Page.captureScreenshot", **shot)["data"])
+            out.parent.mkdir(parents=True, exist_ok=True)
+            part = out.with_name(out.name + ".part")
+            part.write_bytes(data)
+            part.replace(out)
+            Handler.outputs[str(i)] = out
+            stats = chrome.eval(f"{ANALYZE}('/_out/{i}')")
+            problems = [f"page error: {e}" for e in dict.fromkeys(chrome.errors)]
+            problems += problems_from(stats, transparent) + cut
+            if (stats["w"], stats["h"]) != (round(w * scale), round(h * scale)):
+                problems.append(f"image is {stats['w']}x{stats['h']}, expected {round(w * scale)}x{round(h * scale)}")
+            meta = {"image": out.name, "scene": str(scene), "size": [w, h], "scale": scale,
+                    "pixels": [stats["w"], stats["h"]], "seed": seed, "t": t, "format": fmt,
+                    "transparent": transparent, "created": datetime.datetime.now().isoformat(timespec="seconds"),
+                    "problems": problems, "source": source}
+            sidecar(out).write_text(json.dumps(meta, indent=2))
+            results.append({"out": out, "pixels": (stats["w"], stats["h"]), "bytes": len(data), "seed": seed,
+                            "t": t, "problems": problems})
+    finally:
+        chrome.close()
+        srv.shutdown()
+    return results
+
+
+def cmd_render(a):
+    w, h = parse_size(a.size)
+    scale = a.scale
+    if not 0.25 <= scale <= 8:
+        die("--scale must be between 0.25 and 8", 2)
+    pw, ph = round(w * scale), round(h * scale)
+    if min(w, h) < 1 or max(pw, ph) > MAX_SIDE:
+        die(f"{pw}x{ph} px is outside 1..{MAX_SIDE} per side (Chrome's limit). "
+            f"Render smaller, or split a huge print into tiles.", 2)
+    if pw * ph > 120_000_000:
+        warn(f"{pw}x{ph} is {pw * ph / 1e6:.0f} megapixels: this may be slow or run out of GPU memory")
+    fmt = a.format
+    if a.out and Path(a.out).suffix.lower() in FORMATS:
+        fmt = fmt or FORMATS[Path(a.out).suffix.lower()]
+    fmt = fmt or "png"
+    if fmt == "jpeg" and a.transparent:
+        die("JPEG has no transparency: use --format png or webp with --transparent", 2)
+    seeds = [a.seed + k for k in range(a.variations)]
+    times = [float(x) for x in a.at.split(",")] if a.at else [0.0]
+    scene = Path(a.scene)
+    if a.out:
+        base = Path(a.out)
+        base = base.with_suffix(EXT[fmt]) if base.suffix.lower() not in FORMATS else base
+    else:
+        base = Path(a.out_dir or os.environ.get("ATELIER_OUT_DIR") or "atelier-images") / (scene.stem + EXT[fmt])
+    jobs = []
+    for s in seeds:
+        for t in times:
+            tag = (f"-s{s}" if len(seeds) > 1 else "") + (f"-t{t:g}" if len(times) > 1 else "")
+            out = unique(base.with_name(base.stem + tag + base.suffix))
+            jobs.append((out.resolve(), s, t))
+            out.parent.mkdir(parents=True, exist_ok=True)
+            out.touch()  # reserve the name so the next job in this run can't take it
+    try:
+        results = render(scene, jobs, w, h, scale, fmt, a.quality, a.transparent, a.timeout)
+    except BaseException:
+        for out, _, _ in jobs:
+            if out.exists() and out.stat().st_size == 0:
+                out.unlink()
+        raise
+    bad = 0
+    for r in results:
+        extra = (f"  seed {r['seed']}" if len(seeds) > 1 else "") + (f"  t={r['t']:g}" if len(times) > 1 else "")
+        print(f"{r['out']}  {r['pixels'][0]}x{r['pixels'][1]}  {r['bytes'] // 1024} KB{extra}")
+        for p in r["problems"]:
+            print(f"  ! {p}")
+        bad += bool(r["problems"])
+    print("checks: ok" if not bad else f"checks: {bad} image(s) with problems (listed above). Fix the scene and re-render.")
+    return 3 if bad and a.strict else 0
+
+
+def cmd_new(a):
+    src = TEMPLATES / f"{a.template}.html"
+    if not src.is_file():
+        die(f"no template {a.template!r}. Templates: {', '.join(sorted(p.stem for p in TEMPLATES.glob('*.html')))}", 2)
+    dest = Path(a.dest)
+    if dest.suffix != ".html":
+        dest = dest / f"{a.template}.html" if dest.is_dir() else dest.with_suffix(".html")
+    if dest.exists():
+        die(f"{dest} already exists (Atelier never overwrites)", 2)
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(src, dest)
+    print(dest)
+
+
+def cmd_presets(a):
+    for k, (w, h) in PRESETS.items():
+        print(f"{k:20} {w}x{h}")
+
+
+def cmd_doctor(a):
+    path = find_chrome()
+    ver = subprocess.run([path, "--version"], capture_output=True, text=True).stdout.strip()
+    three = re.search(r"REVISION = '(\d+)'", (LIB / "three" / "three.core.js").read_text())
+    print(f"chrome: {path} ({ver or 'version unknown'})")
+    print(f"three.js: r{three.group(1) if three else '?'} bundled at {LIB / 'three'}")
+    print(f"templates: {', '.join(sorted(p.stem for p in TEMPLATES.glob('*.html')))}")
+
+
+def main():
+    ap = argparse.ArgumentParser(prog="atelier", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    r = sub.add_parser("render", help="scene.html -> image(s)")
+    r.add_argument("scene")
+    r.add_argument("--size", default="1920x1080", help="WIDTHxHEIGHT or a preset (see `presets`). Default 1920x1080")
+    r.add_argument("--scale", type=float, default=1.0, help="pixel density: 2 renders 2x the pixels for print or retina")
+    r.add_argument("--format", choices=["png", "jpeg", "webp"], help="default: from -o's extension, else png")
+    r.add_argument("--quality", type=int, default=92, help="JPEG/WebP quality 1-100 (default 92)")
+    r.add_argument("--transparent", action="store_true", help="transparent background (PNG/WebP)")
+    r.add_argument("--seed", type=int, default=1, help="passed to the scene; same seed, same image")
+    r.add_argument("--variations", type=int, default=1, help="render N seeds: seed, seed+1, ...")
+    r.add_argument("--at", help="comma-separated times in seconds for animated scenes, e.g. 0,1.5,3")
+    r.add_argument("-o", "--out", help="output file (never overwritten; a taken name gets -2, -3)")
+    r.add_argument("--out-dir", help="output folder (default $ATELIER_OUT_DIR or ./atelier-images)")
+    r.add_argument("--timeout", type=float, default=float(os.environ.get("ATELIER_TIMEOUT", 120)),
+                   help="seconds to wait for the scene (default 120)")
+    r.add_argument("--strict", action="store_true", help="exit 3 when checks find problems")
+    n = sub.add_parser("new", help="copy a starter template")
+    n.add_argument("template")
+    n.add_argument("dest")
+    sub.add_parser("presets", help="list size presets")
+    sub.add_parser("doctor", help="show the Chrome and three.js Atelier will use")
+    a = ap.parse_args()
+    if a.cmd == "render" and not 1 <= a.variations <= 64:
+        die("--variations must be 1..64", 2)
+    sys.exit({"render": cmd_render, "new": cmd_new, "presets": cmd_presets, "doctor": cmd_doctor}[a.cmd](a) or 0)
+
+
+if __name__ == "__main__":
+    main()

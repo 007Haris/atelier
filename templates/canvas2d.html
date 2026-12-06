@@ -1,0 +1,68 @@
+<!doctype html>
+<!-- Atelier scene: 2D canvas. Generative art, gradients, patterns, charts, textures.
+     Draw everything inside render(). Use rng(seed), never Math.random(), so a seed always gives the same image. -->
+<html>
+<head>
+<meta charset="utf-8">
+<style>html, body { margin: 0; overflow: hidden; background: transparent; } canvas { display: block; }</style>
+</head>
+<body>
+<script type="module">
+import { rng, fbm, palettes, canvas2d, hex } from "/_atelier/atelier.js";
+
+window.atelier = {
+  render({ w, h, seed }) {
+    const ctx = canvas2d(w, h);
+    const r = rng(seed);
+    const [bg, ...ink] = palettes.midnight;
+    const u = Math.min(w, h); // size everything relative to the short side so any size works
+
+    // background: vertical gradient
+    const g = ctx.createLinearGradient(0, 0, 0, h);
+    g.addColorStop(0, bg);
+    g.addColorStop(1, "#1c2541");
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, w, h);
+
+    // flowing noise lines
+    ctx.lineCap = "round";
+    for (let i = 0; i < 260; i++) {
+      let x = r() * w, y = r() * h;
+      ctx.strokeStyle = r.pick(ink);
+      ctx.globalAlpha = r.range(0.15, 0.6);
+      ctx.lineWidth = r.range(0.6, 2.4) * u / 1000;
+      ctx.beginPath();
+      ctx.moveTo(x, y);
+      for (let s = 0; s < 70; s++) {
+        const a = fbm(x / u * 2.2, y / u * 2.2, seed, 4) * Math.PI * 2.5;
+        x += Math.cos(a) * u / 220;
+        y += Math.sin(a) * u / 220;
+        ctx.lineTo(x, y);
+      }
+      ctx.stroke();
+    }
+    ctx.globalAlpha = 1;
+
+    // a glowing disc
+    const [cr, cg, cb] = hex(ink[0]);
+    const cx = w * r.range(0.3, 0.7), cy = h * r.range(0.3, 0.6), rad = u * 0.16;
+    const glow = ctx.createRadialGradient(cx, cy, rad * 0.6, cx, cy, rad * 2.2);
+    glow.addColorStop(0, `rgba(${cr},${cg},${cb},0.45)`);
+    glow.addColorStop(1, `rgba(${cr},${cg},${cb},0)`);
+    ctx.fillStyle = glow;
+    ctx.fillRect(0, 0, w, h);
+    ctx.fillStyle = ink[0];
+    ctx.beginPath();
+    ctx.arc(cx, cy, rad, 0, Math.PI * 2);
+    ctx.fill();
+
+    // film grain
+    for (let i = 0; i < (w * h) / 60; i++) {
+      ctx.fillStyle = r() < 0.5 ? "rgba(255,255,255,0.035)" : "rgba(0,0,0,0.05)";
+      ctx.fillRect(r() * w, r() * h, 1, 1);
+    }
+  },
+};
+</script>
+</body>
+</html>
