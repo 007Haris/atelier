@@ -7,10 +7,15 @@ window.atelier.render({w, h, seed, t, scale}). Atelier opens it in headless Chro
 exact size and saves PNG, JPEG or WebP, plus a JSON sidecar holding the source and settings.
 
   render   scene.html -> image(s), with checks for errors, blank output and cut-off text
-  new      copy a starter template (canvas2d, svg, poster, three, isometric)
+  sculpt   model.sculta -> model.glb with Sculta, for the `sculta` three.js template (optional engines)
+  render3d model.sculta|.glb -> image rendered by Jolteon: fast engine or path tracer (optional engines)
+  new      copy a starter template (canvas2d, svg, poster, three, isometric, sculta)
   presets  list size presets
-  doctor   show the Chrome Atelier will use
+  doctor   show the Chrome, three.js and 3D engines Atelier will use
 """
+import sys
+from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parent))   # sculpt.py sits next to this script
 import argparse
 import base64
 import datetime
@@ -476,6 +481,52 @@ def cmd_doctor(a):
     print(f"chrome: {path} ({ver or 'version unknown'})")
     print(f"three.js: r{three.group(1) if three else '?'} bundled at {LIB / 'three'}")
     print(f"templates: {', '.join(sorted(p.stem for p in TEMPLATES.glob('*.html')))}")
+    import sculpt
+    gone, still = sculpt.missing(), sculpt.missing(still=True)
+    print(f"sculta 3D: {sculpt.REPOS} -> sculpt {'ready' if not gone else 'missing ' + ', '.join(gone)}, "
+          f"render3d {'ready' if not still else 'missing ' + ', '.join(still)}")
+    if still:
+        print(sculpt.INSTALL)
+
+
+def cmd_sculpt(a):
+    import sculpt
+    src = Path(a.model)
+    if not src.is_file():
+        die(f"no such model: {src}", 2)
+    sculpt.ready_or_die(die)
+    t0 = time.time()
+    try:
+        out = sculpt.glb(src, a.out, a.condition)
+    except Exception as e:
+        die(f"sculta failed on {src}:\n{str(e).strip()[-1500:]}")
+    print(f"{out}  ({out.stat().st_size // 1024} KB, {time.time() - t0:.1f}s)")
+
+
+def cmd_render3d(a):
+    import sculpt
+    src = Path(a.model)
+    if not src.is_file() or src.suffix not in (".sculta", ".glb"):
+        die(f"render3d needs a .sculta or .glb file, got {src}", 2)
+    if a.transparent:
+        die("Jolteon stills have a backdrop: for a transparent image use the `sculta` template with `render`", 2)
+    sculpt.ready_or_die(die, still=True)
+    w, h = parse_size(a.size)
+    pw, ph = round(w * a.scale), round(h * a.scale)
+    with tempfile.TemporaryDirectory(prefix="atelier-3d-") as tmp:
+        t0 = time.time()
+        try:
+            sculpt.still(src, Path(tmp) / "hero.png", pw, ph, a.engine, a.spp, a.az, a.el, a.fov, a.fill,
+                         note=warn)
+        except Exception as e:
+            die(f"jolteon failed on {src}:\n{str(e).strip()[-1500:]}")
+        print(f"jolteon {a.engine}: {pw}x{ph} in {time.time() - t0:.1f}s")
+        # pass the still through the normal render: formats, checks and sidecar work as for any scene
+        (Path(tmp) / "scene.html").write_text(
+            '<!doctype html><style>html,body{margin:0;overflow:hidden}img{display:block;width:100vw;height:100vh}'
+            '</style><img src="hero.png"><script>window.atelier={render(){return document.images[0].decode()}}</script>')
+        a.scene, a.seed, a.variations, a.at = str(Path(tmp) / "scene.html"), 1, 1, None
+        return cmd_render(a)
 
 
 def main():
@@ -483,28 +534,48 @@ def main():
     sub = ap.add_subparsers(dest="cmd", required=True)
     r = sub.add_parser("render", help="scene.html -> image(s)")
     r.add_argument("scene")
-    r.add_argument("--size", default="1920x1080", help="WIDTHxHEIGHT or a preset (see `presets`). Default 1920x1080")
-    r.add_argument("--scale", type=float, default=1.0, help="pixel density: 2 renders 2x the pixels for print or retina")
-    r.add_argument("--format", choices=["png", "jpeg", "webp"], help="default: from -o's extension, else png")
-    r.add_argument("--quality", type=int, default=92, help="JPEG/WebP quality 1-100 (default 92)")
+    out_args(r)
     r.add_argument("--transparent", action="store_true", help="transparent background (PNG/WebP)")
     r.add_argument("--seed", type=int, default=1, help="passed to the scene; same seed, same image")
     r.add_argument("--variations", type=int, default=1, help="render N seeds: seed, seed+1, ...")
     r.add_argument("--at", help="comma-separated times in seconds for animated scenes, e.g. 0,1.5,3")
+    s = sub.add_parser("sculpt", help="model.sculta -> model.glb (Sculta), for the `sculta` template")
+    s.add_argument("model")
+    s.add_argument("-o", "--out", help="GLB path (default: next to the model)")
+    s.add_argument("--condition", action="store_true", help="Hullyeah mesh cleanup (drops glass transmission)")
+    j = sub.add_parser("render3d", help="model.sculta|.glb -> image rendered by Jolteon")
+    j.add_argument("model")
+    out_args(j)
+    j.add_argument("--transparent", action="store_true", help=argparse.SUPPRESS)
+    j.add_argument("--engine", choices=["realtime", "fast", "pt"], default="fast",
+                   help="fast (default, seconds) or pt: path tracer with real glass refraction (minutes)")
+    j.add_argument("--spp", type=int, default=64, help="path-tracer samples per pixel (default 64)")
+    j.add_argument("--az", type=float, default=30, help="camera azimuth in degrees (default 30)")
+    j.add_argument("--el", type=float, default=22, help="camera elevation in degrees (default 22)")
+    j.add_argument("--fov", type=float, default=36, help="field of view in degrees (default 36)")
+    j.add_argument("--fill", type=float, default=0.62, help="share of the frame the model fills (default 0.62)")
+    n = sub.add_parser("new", help="copy a starter template")
+    n.add_argument("template")
+    n.add_argument("dest")
+    sub.add_parser("presets", help="list size presets")
+    sub.add_parser("doctor", help="show the Chrome, three.js and 3D engines Atelier will use")
+    a = ap.parse_args()
+    if a.cmd == "render" and not 1 <= a.variations <= 64:
+        die("--variations must be 1..64", 2)
+    sys.exit({"render": cmd_render, "new": cmd_new, "presets": cmd_presets, "doctor": cmd_doctor,
+              "sculpt": cmd_sculpt, "render3d": cmd_render3d}[a.cmd](a) or 0)
+
+
+def out_args(r):
+    r.add_argument("--size", default="1920x1080", help="WIDTHxHEIGHT or a preset (see `presets`). Default 1920x1080")
+    r.add_argument("--scale", type=float, default=1.0, help="pixel density: 2 renders 2x the pixels for print or retina")
+    r.add_argument("--format", choices=["png", "jpeg", "webp"], help="default: from -o's extension, else png")
+    r.add_argument("--quality", type=int, default=92, help="JPEG/WebP quality 1-100 (default 92)")
     r.add_argument("-o", "--out", help="output file (never overwritten; a taken name gets -2, -3)")
     r.add_argument("--out-dir", help="output folder (default $ATELIER_OUT_DIR or ./atelier-images)")
     r.add_argument("--timeout", type=float, default=float(os.environ.get("ATELIER_TIMEOUT", 120)),
                    help="seconds to wait for the scene (default 120)")
     r.add_argument("--strict", action="store_true", help="exit 3 when checks find problems")
-    n = sub.add_parser("new", help="copy a starter template")
-    n.add_argument("template")
-    n.add_argument("dest")
-    sub.add_parser("presets", help="list size presets")
-    sub.add_parser("doctor", help="show the Chrome and three.js Atelier will use")
-    a = ap.parse_args()
-    if a.cmd == "render" and not 1 <= a.variations <= 64:
-        die("--variations must be 1..64", 2)
-    sys.exit({"render": cmd_render, "new": cmd_new, "presets": cmd_presets, "doctor": cmd_doctor}[a.cmd](a) or 0)
 
 
 if __name__ == "__main__":

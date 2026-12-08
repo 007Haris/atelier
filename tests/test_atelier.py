@@ -157,6 +157,8 @@ window.atelier = { render({ w, h }) {
 
     def test_templates_render_clean(self):
         for t in sorted((ROOT / "templates").glob("*.html")):
+            if t.stem == "sculta":
+                continue  # needs a GLB: covered by Sculta3DTest
             p = self.run_atelier("render", t, "--size", "480x270", "-o", self.dir / f"{t.stem}.png")
             self.assertEqual(p.returncode, 0, f"{t.name}: {p.stderr}")
             self.assertIn("checks: ok", p.stdout, f"{t.name}: {p.stdout}")
@@ -175,6 +177,94 @@ window.atelier = { render({ w, h }) {
         self.assertEqual(dest.read_text(), (ROOT / "templates" / "three.html").read_text())
         p = self.run_atelier("new", "three", dest)
         self.assertEqual(p.returncode, 2)
+
+
+import sculpt  # noqa: E402
+
+HAS_3D = not sculpt.missing() and not sculpt.missing(still=True)
+WATCH = ROOT / "tests" / "fixtures" / "watch.sculta"
+
+
+def lit_share(path):
+    """Share of pixels that differ from the top-left colour. Pure stdlib PNG decode."""
+    import zlib
+    data = Path(path).read_bytes()
+    w, h, depth, ctype = struct.unpack(">IIBB", data[16:26])
+    idat, i = b"", 8
+    while i < len(data):
+        n, kind = struct.unpack(">I4s", data[i:i + 8])
+        if kind == b"IDAT":
+            idat += data[i + 8:i + 8 + n]
+        i += 12 + n
+    raw, bpp = zlib.decompress(idat), {2: 3, 6: 4}[ctype]
+    stride, prev, rows = w * bpp, bytearray(w * bpp), []
+    for y in range(h):
+        f, line = raw[y * (stride + 1)], bytearray(raw[y * (stride + 1) + 1:(y + 1) * (stride + 1)])
+        for x in range(stride):
+            a = line[x - bpp] if x >= bpp else 0
+            b, c = prev[x], prev[x - bpp] if x >= bpp else 0
+            if f == 1: line[x] = (line[x] + a) & 255
+            elif f == 2: line[x] = (line[x] + b) & 255
+            elif f == 3: line[x] = (line[x] + (a + b) // 2) & 255
+            elif f == 4:
+                pa, pb, pc = abs(b - c), abs(a - c), abs(a + b - 2 * c)
+                line[x] = (line[x] + (a if pa <= pb and pa <= pc else b if pb <= pc else c)) & 255
+        rows.append(line); prev = line
+    bg = rows[0][:3]
+    diff = sum(1 for r in rows for x in range(0, stride, bpp) if sum(abs(r[x + k] - bg[k]) for k in range(3)) > 30)
+    return diff / (w * h)
+
+
+class SculptMissingTest(unittest.TestCase):
+    def test_missing_engines_fail_clearly(self):
+        env = dict(__import__("os").environ, STACK_REPOS="/nonexistent", ATELIER_CACHE=tempfile.mkdtemp())
+        p = subprocess.run([sys.executable, str(SCRIPT), "sculpt", WATCH, "-o", "/tmp/never.glb"],
+                           capture_output=True, text=True, env=env, timeout=60)
+        self.assertNotEqual(p.returncode, 0)
+        self.assertIn("missing", p.stderr)
+        self.assertIn("git clone", p.stderr)
+        self.assertFalse(Path("/tmp/never.glb").exists())
+
+
+@unittest.skipUnless(HAS_CHROME and HAS_3D, "needs Chrome and the Sculta engines (STACK_REPOS)")
+class Sculta3DTest(unittest.TestCase):
+    """End to end: Sculta watch -> GLB -> three.js (PNG, JPEG, transparent, custom size) and Jolteon."""
+    def setUp(self):
+        self.dir = Path(tempfile.mkdtemp())
+        self.glb = self.dir / "watch.glb"
+        p = self.run_atelier("sculpt", WATCH, "-o", self.glb)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        scene = (ROOT / "templates" / "sculta.html").read_text().replace('"model.glb"', '"watch.glb"')
+        (self.dir / "watch.html").write_text(scene)
+        (self.dir / "clear.html").write_text(scene.replace('background: "#16171b"', "background: null"))
+
+    def tearDown(self):
+        shutil.rmtree(self.dir, ignore_errors=True)
+
+    run_atelier = AtelierTest.run_atelier
+
+    def test_glb_is_real(self):
+        data = self.glb.read_bytes()
+        self.assertEqual(data[:4], b"glTF")
+        self.assertGreater(len(data), 10_000)
+
+    def test_three_js_png_jpeg_transparent(self):
+        for args, out in ((["--size", "640x360"], "a.png"), (["--size", "300x500", "--format", "jpeg"], "b.jpg"),
+                          (["--size", "400x400", "--transparent"], "c.png")):
+            src = "clear.html" if "--transparent" in args else "watch.html"
+            p = self.run_atelier("render", self.dir / src, *args, "-o", self.dir / out)
+            self.assertEqual(p.returncode, 0, p.stderr)
+            self.assertIn("checks: ok", p.stdout)
+        self.assertEqual(png_info(self.dir / "a.png")[:2], (640, 360))
+        self.assertEqual(png_info(self.dir / "c.png")[2], 6)
+        self.assertEqual((self.dir / "b.jpg").read_bytes()[:2], b"\xff\xd8")
+        self.assertGreater(lit_share(self.dir / "a.png"), 0.03, "model not visible")
+
+    def test_jolteon_render(self):
+        p = self.run_atelier("render3d", self.glb, "--size", "320x180", "-o", self.dir / "j.png")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual(png_info(self.dir / "j.png")[:2], (320, 180))
+        self.assertGreater(lit_share(self.dir / "j.png"), 0.01, "model not visible")
 
 
 class OfflineTest(unittest.TestCase):

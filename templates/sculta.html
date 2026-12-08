@@ -1,0 +1,125 @@
+<!doctype html>
+<!-- Atelier scene: a Sculta model (GLB) in a three.js studio. Build the model first:
+       python3 scripts/atelier.py sculpt model.sculta        # -> model.glb next to it
+     The model is centred, scaled to fit and set on the floor, whatever its size in metres.
+     Edit LOOK below: camera angle, background, studio, depth of field and ambient occlusion. -->
+<html>
+<head>
+<meta charset="utf-8">
+<style>
+  html, body { margin: 0; overflow: hidden; background: transparent; }
+  canvas { display: block; }
+  .title { position: absolute; left: 6vmin; bottom: 6vmin; font: 800 6vmin/1 system-ui, sans-serif;
+           color: #f2f2f2; letter-spacing: -0.02em; }
+</style>
+<script type="importmap">
+{ "imports": { "three": "/_atelier/three/three.module.js", "three/addons/": "/_atelier/three/addons/" } }
+</script>
+</head>
+<body>
+<div class="title"></div>
+<script type="module">
+import * as THREE from "three";
+import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
+import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
+import { EffectComposer } from "three/addons/postprocessing/EffectComposer.js";
+import { RenderPass } from "three/addons/postprocessing/RenderPass.js";
+import { GTAOPass } from "three/addons/postprocessing/GTAOPass.js";
+import { BokehPass } from "three/addons/postprocessing/BokehPass.js";
+import { OutputPass } from "three/addons/postprocessing/OutputPass.js";
+
+const LOOK = {
+  model: "model.glb",
+  az: 35, el: 22,             // camera azimuth and elevation in degrees (el 35, az 45 + ortho for isometric)
+  ortho: false,               // true = isometric-style orthographic camera
+  fill: 0.7,                  // share of the frame the model fills
+  background: "#16171b",      // null = transparent (render with --transparent)
+  floor: 0.35,                // shadow strength on the floor, 0 = no floor shadow
+  exposure: 1.0,
+  key: 2.6, rim: 1.6,         // key and rim light strength (cinematic: key 3.5, rim 3, exposure 0.8)
+  ao: true,                   // ambient occlusion in creases
+  dof: 0,                     // depth of field blur, 0 = off, 0.005 subtle, 0.02 strong
+  clay: false,                // true = every surface becomes matte clay
+};
+
+window.atelier = {
+  async render({ w, h, seed, t }) {
+    const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, preserveDrawingBuffer: true });
+    renderer.setPixelRatio(window.devicePixelRatio);
+    renderer.setSize(w, h);
+    renderer.shadowMap.enabled = true;
+    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    renderer.toneMappingExposure = LOOK.exposure;
+    document.body.appendChild(renderer.domElement);
+
+    const scene = new THREE.Scene();
+    if (LOOK.background) scene.background = new THREE.Color(LOOK.background);
+    const pmrem = new THREE.PMREMGenerator(renderer);
+    scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+
+    const model = (await new GLTFLoader().loadAsync(LOOK.model)).scene;
+    // centre, scale to a 2-unit size and stand on y = 0 (Sculta exports Y-up metres)
+    const box = new THREE.Box3().setFromObject(model), size = box.getSize(new THREE.Vector3());
+    const k = 2 / Math.max(size.x, size.y, size.z);
+    model.scale.setScalar(k);
+    const c = box.getCenter(new THREE.Vector3());
+    model.position.set(-c.x * k, -box.min.y * k, -c.z * k);
+    model.rotation.y = t * 0.5;
+    model.traverse((o) => {
+      if (!o.isMesh) return;
+      o.castShadow = o.receiveShadow = true;
+      if (LOOK.clay) o.material = new THREE.MeshStandardMaterial({ color: "#e8e2d9", roughness: 0.9 });
+    });
+    scene.add(model);
+
+    // camera: frame the bounding sphere so the model fills LOOK.fill of the shorter side
+    const r = Math.hypot(size.x, size.y, size.z) * k / 2, aim = new THREE.Vector3(0, size.y * k / 2, 0);
+    const az = THREE.MathUtils.degToRad(LOOK.az), el = THREE.MathUtils.degToRad(LOOK.el);
+    const dir = new THREE.Vector3(Math.sin(az) * Math.cos(el), Math.sin(el), Math.cos(az) * Math.cos(el));
+    const aspect = w / h, fov = 30;
+    let camera;
+    if (LOOK.ortho) {
+      const half = r / LOOK.fill / Math.min(1, aspect);
+      camera = new THREE.OrthographicCamera(-half * aspect, half * aspect, half, -half, 0.01, 100);
+      camera.position.copy(aim).addScaledVector(dir, 20);
+    } else {
+      const vfov = THREE.MathUtils.degToRad(fov), hfov = 2 * Math.atan(Math.tan(vfov / 2) * aspect);
+      const dist = r / LOOK.fill / Math.sin(Math.min(vfov, hfov) / 2);
+      camera = new THREE.PerspectiveCamera(fov, aspect, 0.01, 100);
+      camera.position.copy(aim).addScaledVector(dir, dist);
+    }
+    camera.lookAt(aim);
+
+    const key = new THREE.DirectionalLight("#fff4e8", LOOK.key);
+    key.position.set(3, 6, 4);
+    key.castShadow = true;
+    key.shadow.mapSize.set(2048, 2048);
+    key.shadow.radius = 5;
+    key.shadow.bias = -0.0005;
+    Object.assign(key.shadow.camera, { left: -3, right: 3, top: 3, bottom: -3 });
+    scene.add(key);
+    const rim = new THREE.DirectionalLight("#cfe0ff", LOOK.rim);
+    rim.position.set(-4, 3, -5);
+    scene.add(rim);
+    if (LOOK.floor > 0) {
+      const floor = new THREE.Mesh(new THREE.PlaneGeometry(60, 60), new THREE.ShadowMaterial({ opacity: LOOK.floor }));
+      floor.rotation.x = -Math.PI / 2;
+      floor.receiveShadow = true;
+      scene.add(floor);
+    }
+
+    const pw = w * window.devicePixelRatio, ph = h * window.devicePixelRatio;
+    const composer = new EffectComposer(renderer);
+    composer.setSize(w, h);
+    composer.addPass(new RenderPass(scene, camera));
+    if (LOOK.ao) composer.addPass(new GTAOPass(scene, camera, pw, ph));
+    if (LOOK.dof > 0)
+      composer.addPass(new BokehPass(scene, camera, { focus: camera.position.distanceTo(aim), aperture: LOOK.dof, maxblur: 0.01 }));
+    composer.addPass(new OutputPass());
+    composer.render();
+  },
+};
+</script>
+</body>
+</html>

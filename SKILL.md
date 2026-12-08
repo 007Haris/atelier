@@ -1,6 +1,6 @@
 ---
 name: atelier
-description: Image making from pure code. Draws 2D and 3D images of any size and style (illustrations, posters, thumbnails, logos, icons, wallpapers, diagrams, product-style 3D renders, isometric scenes, generative art) by writing a scene in canvas, SVG, HTML/CSS or three.js and rendering it in headless Chrome. No API keys, no subscriptions, no Blender, no internet. Use when the user asks to "make an image", "draw", "design a poster / thumbnail / logo / icon / wallpaper / banner", "render a 3D scene", "make generative art", "make variations", or wants an image without an AI image service.
+description: Image making from pure code. Draws 2D and 3D images of any size and style (illustrations, posters, thumbnails, logos, icons, wallpapers, diagrams, product-style 3D renders, isometric scenes, generative art) by writing a scene in canvas, SVG, HTML/CSS or three.js and rendering it in headless Chrome. No API keys, no subscriptions, no Blender, no internet. Use when the user asks to "make an image", "draw", "design a poster / thumbnail / logo / icon / wallpaper / banner", "render a 3D scene", "make generative art", "make variations", wants a "3D product render", "3D mechanical object", "3D render of a car / watch / furniture", or wants an image without an AI image service.
 ---
 
 # Atelier
@@ -9,17 +9,35 @@ Atelier turns code into images. Each image is one HTML file, the **scene**, that
 
 `scripts/atelier.py` is in this skill's folder (normally `~/.claude/skills/atelier/scripts/atelier.py`). It needs Python 3.8+ and Chrome or Chromium. three.js r187 is bundled, so everything works offline.
 
+## 0. Ask before building (always)
+
+Ask before every new image, including remakes and "the same image again". Use AskUserQuestion in two rounds of up to 4 questions each. Skip a question only if the user already answered it in this request. Put the best fit first and mark it "(Recommended)". For a remake, offer the last choice as "(last time)". Never reuse earlier answers without asking.
+
+**Round 1:**
+
+1. **Route**, with the time to build at 1920x1080 on this laptop (4-core CPU, Intel GPU):
+   - **2D (canvas / SVG / HTML):** flat, poster and generative images. About 3 s.
+   - **3D three.js:** stylised 3D scenes, organic shapes, characters, particles. About 5-10 s.
+   - **3D Sculta + three.js:** precise solid objects (watches, machines, products, furniture), modelled in Sculta and lit in three.js. About 10 s, or about 30 s at 4K.
+   - **3D Sculta + Jolteon:** fast mode about 4 s. Path-traced mode (real glass and reflections, 64 samples) about 12 s at 1080p and about 1 min at 4K.
+
+   Time grows with the pixel count: 4K takes about 4x as long as 1080p. If the user picks a Sculta route and `python3 scripts/atelier.py doctor` shows the engines missing, show the install steps it prints and offer 2D or three.js instead.
+2. **Shape:** 16:9 landscape, 9:16 portrait, 1:1 square, 4:5 feed post, or a preset (`atelier.py presets`, e.g. YouTube thumbnail, A4).
+3. **Resolution:** 1080p (standard), 1440p, 4K (3840x2160), or 1024x1024. For print, use `--scale 2`.
+4. **Format:** PNG (default), JPEG or WebP, and whether the background should be transparent (PNG/WebP only).
+
+**Round 2:**
+
+1. **Style:** list them all, grouped by family. 2D: flat illustration, gradient / glassy, line art / blueprint, paper cut, pixel art, generative / noise, risograph, neon / synthwave, watercolour. 3D: premium product studio, soft studio, cinematic, isometric, clay, metallic, glass, plastic, matte or glossy. Recipes are in `references/scenes.md`.
+2. **Background:** dark, light, gradient, scene, or transparent.
+3. **Text:** none, or the exact words. Copy them character for character.
+4. **Extras**, multi-select, only for 3D: depth of field, ambient occlusion, reflections, or several variations (`--variations N`).
+
+Then build the image with no further questions.
+
 ## 1. Pin the brief
 
-Know these before drawing. Ask about anything that is missing and matters, in one question:
-
-- **Subject:** what is in the picture.
-- **Use and size:** where it goes. Pick a preset (`atelier.py presets`) or exact `WxH`. Use `--scale 2` for print or retina.
-- **Style:** flat, gradient, isometric, 3D studio, line art, paper cut, pixel art, blueprint, generative. Offer 2-3 concrete options if the user has none.
-- **Text:** exact words, if any. Copy them character for character.
-- **Background:** solid, gradient, scene, or transparent (`--transparent`, PNG/WebP only).
-
-Defaults when the user says "just make it": 1920x1080, PNG, a palette from `palettes` in `lib/atelier.js`, seed 1.
+The subject comes from the request. Defaults when the user says "just make it": 1920x1080, PNG, a palette from `palettes` in `lib/atelier.js`, seed 1.
 
 ## 2. Pick the medium
 
@@ -30,6 +48,8 @@ Defaults when the user says "just make it": 1920x1080, PNG, a palette from `pale
 | HTML/CSS | Posters, thumbnails, social cards, quote images, layouts with lots of text | `poster` |
 | three.js | 3D objects, product-style shots, soft shadows, reflections, depth of field | `three` |
 | three.js orthographic | Isometric rooms, cities and dioramas | `isometric` |
+| Sculta + three.js | Precise solid objects: mechanisms, products, furniture, CAD-style parts | `sculta` (loads a GLB) |
+| Sculta + Jolteon | The same objects without a browser, or path-traced for real glass | `render3d` |
 
 Mix freely: a three.js scene can carry an HTML title on top, and a poster can include an SVG.
 
@@ -58,6 +78,24 @@ python3 scripts/atelier.py render poster.html --size a4 --scale 2 -o print.jpg -
 ```
 
 Atelier prints one line per image, then `checks: ok` or a list of problems. Images are never overwritten: a taken name gets `-2`, `-3`. Every image gets a sidecar `<image>.json` holding the scene source, size, seed and problems, so any image can be recreated later.
+
+## 4b. Precise 3D objects (Sculta)
+
+Use Sculta when the subject is a hard-surface object with exact parts. Organic forms, characters and particles stay in plain three.js. Both can share one image: load the Sculta GLB into a three.js scene that also has three.js-built parts.
+
+```bash
+python3 scripts/atelier.py sculpt watch.sculta            # Sculta model -> watch.glb (cached)
+python3 scripts/atelier.py new sculta watch.html          # three.js studio scene that loads model.glb
+#   edit LOOK in watch.html: model, az/el, fill, key light, floor, dof, ao, clay
+python3 scripts/atelier.py render watch.html --size 4k -o watch.png
+python3 scripts/atelier.py render3d watch.glb --engine pt --size 1920x1080 -o watch-pt.png   # Jolteon path tracer
+```
+
+- Read Sculta's own `SKILL.md` in `$STACK_REPOS/sculta` (default `~/EscaNor/3d-engines`) for its modelling syntax before you write a `.sculta` file. Don't guess primitives.
+- `sculpt` runs Sculta, then cleans the mesh with Hullyeah when it is installed. GLBs are cached in `~/.cache/atelier/glb`, keyed by the source.
+- Sculta's own PNG preview is only a check. It is not a final render.
+- The engines run only on the CPU and Intel GPU. If they are missing, `doctor` lists the install commands. Never install anything without asking the user, and never pretend a model was made.
+- "Photoreal" means `render3d --engine pt`. Even then, say it is a clean studio render, not a photograph.
 
 ## 5. Look, then fix
 
