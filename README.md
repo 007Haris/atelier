@@ -1,5 +1,7 @@
 # Atelier
 
+![Atelier: a Claude skill that makes images from code](assets/banner.png)
+
 A Claude Code skill that makes images from pure code. Ask Claude for a poster, a YouTube thumbnail, a logo, an isometric room or a 3D product shot. Claude writes the scene in canvas, SVG, HTML/CSS or three.js, and Atelier renders it in headless Chrome at the exact size you need.
 
 No API keys. No subscriptions. No Blender. No internet. Just Python and Chrome, which you probably already have.

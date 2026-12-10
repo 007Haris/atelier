@@ -681,7 +681,7 @@ def cmd_render3d(a):
         t0 = time.time()
         try:
             sculpt.still(src, Path(tmp) / "hero.png", pw, ph, a.engine, a.spp, a.az, a.el, a.fov, a.fill,
-                         note=warn)
+                         lights=a.lights, note=warn)
         except Exception as e:
             die(f"jolteon failed on {src}:\n{str(e).strip()[-1500:]}")
         print(f"jolteon {a.engine}: {pw}x{ph} in {time.time() - t0:.1f}s")
@@ -731,6 +731,7 @@ def main():
     j.add_argument("--el", type=float, default=22, help="camera elevation in degrees (default 22)")
     j.add_argument("--fov", type=float, default=36, help="field of view in degrees (default 36)")
     j.add_argument("--fill", type=float, default=0.62, help="share of the frame the model fills (default 0.62)")
+    j.add_argument("--lights", help="Jolteon lighting/backdrop lines replacing the default studio (env, area_light, studio_cyclorama)")
     j.add_argument("--title", help="headline burned in bottom-left (Montserrat)")
     j.add_argument("--kicker", help="small uppercase line above the title")
     j.add_argument("--ink", default="#f2f2f2", help="text colour (default #f2f2f2)")

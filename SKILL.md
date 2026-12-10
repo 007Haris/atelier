@@ -119,6 +119,7 @@ python3 scripts/atelier.py render3d watch.sculta --engine pt --spp 64 --az 30 --
 - Route 3 can also use the three.js studio scene (`new sculta`, then edit LOOK: model, angle, fill, lights, floor, DoF, AO, `title`/`kicker`). Render it with `render` (no `--route`). Choose this when you need depth of field, ambient occlusion or three.js-built props around the model.
 - Text on routes 3 and 4: `--title`, `--kicker`, `--ink` (Montserrat, bottom-left). The studio scene uses LOOK.title/kicker.
 - Camera: `--az --el --fov --fill`. The shot table is in `director.md` section 2.
+- Lighting and backdrop: `--lights` replaces the default studio with Jolteon lines (`env(...)`, `area_light(...)`, `studio_cyclorama(...)`), e.g. a warm cyclorama or a dark rim-lit stage.
 - "Photoreal" means route 4. Even then, say it is a clean studio render, not a photograph.
 - Never install the engines without asking, and never pretend a model was made.
 
