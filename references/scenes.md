@@ -37,13 +37,14 @@ Rules:
 ## Helpers: `/_atelier/atelier.js`
 
 ```js
-import { rng, noise2, fbm, palettes, canvas2d, hex, mix, clamp, lerp, smoothstep } from "/_atelier/atelier.js";
+import { rng, noise2, fbm, palettes, canvas2d, hex, mix, clamp, lerp, smoothstep, overlay, textPlane } from "/_atelier/atelier.js";
 ```
 
 - `rng(seed)` gives `r()` in [0,1), plus `r.range(lo, hi)`, `r.int(lo, hi)`, `r.pick(arr)`, `r.chance(p)`, `r.gauss()` and `r.shuffle(arr)`.
 - `noise2(x, y, seed)` is smooth value noise in [-1, 1]. `fbm(x, y, seed, octaves, lacunarity, gain)` is layered noise for terrain, clouds, marble and grain.
 - `palettes` holds `midnight`, `sunset`, `nordic`, `pastel`, `forest`, `neon`, `mono`, `paper`, `ocean`, `candy`, `earth` and `blueprint`. Each is `[background, ...accents]`. Pick one and stick to it.
 - `canvas2d(w, h, { alpha })` creates or resizes a crisp canvas for the current pixel density and returns the 2D context.
+- three.js route only: `overlay(THREE, w, h, (ctx, w, h) => {...})` draws screen text with canvas 2D and returns `{render(renderer)}`; call it after `renderer.render` or `composer.render()` so AO, DOF and bloom never touch the text. `textPlane(THREE, text, {height, color, weight, font, lit})` is a text label mesh placed in the world.
 - `hex("#rrggbb")` returns `[r, g, b]`. `mix(a, b, t)` blends two hex colours. `clamp`, `lerp` and `smoothstep` are the usual maths.
 
 ## three.js
@@ -61,7 +62,7 @@ import { RoundedBoxGeometry } from "three/addons/geometries/RoundedBoxGeometry.j
 </script>
 ```
 
-Bundled add-ons (`three/addons/...`): `environments/RoomEnvironment`, `geometries/` (RoundedBox, Convex, Decal, Parametric), `postprocessing/` (EffectComposer, RenderPass, OutputPass, UnrealBloomPass, BokehPass, SSAOPass, GTAOPass, SMAAPass, FXAAPass, OutlinePass, FilmPass, HalftonePass, RenderPixelatedPass), `loaders/` (GLTF, OBJ, SVG, HDR, RGBE), plus `lines/`, `math/`, `modifiers/`, `objects/`, `shaders/` and `utils/`. There is no TextGeometry. For text, draw it on a canvas and use it as a `CanvasTexture`, or lay an HTML element over the canvas.
+Bundled add-ons (`three/addons/...`): `environments/RoomEnvironment`, `geometries/` (RoundedBox, Convex, Decal, Parametric), `postprocessing/` (EffectComposer, RenderPass, OutputPass, UnrealBloomPass, BokehPass, SSAOPass, GTAOPass, SMAAPass, FXAAPass, OutlinePass, FilmPass, HalftonePass, RenderPixelatedPass), `loaders/` (GLTF, OBJ, SVG, HDR, RGBE), plus `lines/`, `math/`, `modifiers/`, `objects/`, `shaders/` and `utils/`. There is no TextGeometry. Text in a three.js image is WebGL: `overlay()` for titles on screen, `textPlane()` for labels in the world. Never lay HTML over the canvas (the `three` route rejects visible HTML text).
 
 ### Renderer setup that looks good
 
@@ -131,8 +132,9 @@ Pose everything from `t`: `mesh.rotation.y = t * 0.8`. Don't use the clock. `--a
 
 - Copy the user's exact words. Check spelling in the rendered image.
 - For thumbnails: 2-5 words, a heavy weight, sized to about 10-14% of the height, high contrast, with a dark outline or shadow over busy backgrounds.
-- System font stacks render anywhere: `"Inter", "Segoe UI", "Helvetica Neue", Arial, sans-serif`. For serifs: `Georgia, "Times New Roman", serif`.
-- The cut-off check only sees HTML text. Keep canvas and SVG text inside a safe margin of about 5% yourself.
+- Montserrat is installed here and is the house sans; fall back to system stacks, which render anywhere: `"Inter", "Segoe UI", "Helvetica Neue", Arial, sans-serif`. For serifs: `Georgia, "Times New Roman", serif`.
+- The cut-off check only sees HTML text. Keep canvas, SVG and WebGL text inside a safe margin of about 5% yourself.
+- Write the words like a copywriter (see `director.md` section 3) when the user didn't give them.
 
 ## Composition checklist
 

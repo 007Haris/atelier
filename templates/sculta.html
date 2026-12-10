@@ -9,15 +9,12 @@
 <style>
   html, body { margin: 0; overflow: hidden; background: transparent; }
   canvas { display: block; }
-  .title { position: absolute; left: 6vmin; bottom: 6vmin; font: 800 6vmin/1 system-ui, sans-serif;
-           color: #f2f2f2; letter-spacing: -0.02em; }
 </style>
 <script type="importmap">
 { "imports": { "three": "/_atelier/three/three.module.js", "three/addons/": "/_atelier/three/addons/" } }
 </script>
 </head>
 <body>
-<div class="title"></div>
 <script type="module">
 import * as THREE from "three";
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
@@ -27,6 +24,7 @@ import { RenderPass } from "three/addons/postprocessing/RenderPass.js";
 import { GTAOPass } from "three/addons/postprocessing/GTAOPass.js";
 import { BokehPass } from "three/addons/postprocessing/BokehPass.js";
 import { OutputPass } from "three/addons/postprocessing/OutputPass.js";
+import { overlay } from "/_atelier/atelier.js";
 
 const LOOK = {
   model: "model.glb",
@@ -40,6 +38,8 @@ const LOOK = {
   ao: true,                   // ambient occlusion in creases
   dof: 0,                     // depth of field blur, 0 = off, 0.005 subtle, 0.02 strong
   clay: false,                // true = every surface becomes matte clay
+  title: "", kicker: "",      // optional text, drawn by WebGL bottom-left (kicker = small line above)
+  ink: "#f2f2f2",             // text colour
 };
 
 window.atelier = {
@@ -118,6 +118,16 @@ window.atelier = {
       composer.addPass(new BokehPass(scene, camera, { focus: camera.position.distanceTo(aim), aperture: LOOK.dof, maxblur: 0.01 }));
     composer.addPass(new OutputPass());
     composer.render();
+    if (LOOK.title || LOOK.kicker)
+      overlay(THREE, w, h, (ctx) => {
+        const m = Math.min(w, h), x = m * 0.06, y = h - m * 0.06;
+        ctx.fillStyle = LOOK.ink;
+        ctx.font = `800 ${m * 0.065}px Montserrat, 'Helvetica Neue', Arial, sans-serif`;
+        ctx.fillText(LOOK.title, x, y);
+        ctx.font = `600 ${m * 0.022}px Montserrat, 'Helvetica Neue', Arial, sans-serif`;
+        ctx.globalAlpha = 0.75;
+        ctx.fillText(LOOK.kicker.toUpperCase(), x, y - m * 0.085);
+      }).render(renderer);
   },
 };
 </script>

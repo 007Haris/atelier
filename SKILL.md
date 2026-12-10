@@ -1,133 +1,179 @@
 ---
 name: atelier
-description: Image making from pure code. Draws 2D and 3D images of any size and style (illustrations, posters, thumbnails, logos, icons, wallpapers, diagrams, product-style 3D renders, isometric scenes, generative art) by writing a scene in canvas, SVG, HTML/CSS or three.js and rendering it in headless Chrome. No API keys, no subscriptions, no Blender, no internet. Use when the user asks to "make an image", "draw", "design a poster / thumbnail / logo / icon / wallpaper / banner", "render a 3D scene", "make generative art", "make variations", wants a "3D product render", "3D mechanical object", "3D render of a car / watch / furniture", or wants an image without an AI image service.
+description: Image making from pure code. Draws 2D and 3D images of any size and style (illustrations, posters, thumbnails, logos, icons, wallpapers, banners, social cards, diagrams, product-style 3D renders, isometric scenes, generative art) by writing a scene in canvas, SVG, HTML/CSS or three.js and rendering it in headless Chrome, or by modelling precise objects in Sculta and rendering them with the Jolteon path tracer. No API keys, no subscriptions, no Blender, no internet. Also analyzes a reference image's palette and light. Use when the user asks to "make an image", "draw", "design a poster / thumbnail / logo / icon / wallpaper / banner", "make a social media post image", "render a 3D scene", "make generative art", "make variations", wants a "3D product render", "3D mechanical object", "3D render of a car / watch / furniture", "photoreal glass render", "match the style of this image", or wants an image without an AI image service.
 ---
 
 # Atelier
 
-Atelier turns code into images. Each image is one HTML file, the **scene**, that draws itself with canvas, SVG, HTML/CSS or three.js. `scripts/atelier.py` opens it in headless Chrome at the exact pixel size, saves PNG, JPEG or WebP, and checks the result for errors, blank output and cut-off text.
+Atelier makes images from code. There are four routes, and each image uses exactly one:
 
-`scripts/atelier.py` is in this skill's folder (normally `~/.claude/skills/atelier/scripts/atelier.py`). It needs Python 3.8+ and Chrome or Chromium. three.js r187 is bundled, so everything works offline.
+1. **2D:** an HTML scene drawn with canvas, SVG or HTML/CSS.
+2. **three.js:** an HTML scene drawn with three.js.
+3. **Sculpta fast:** a precise object modelled in Sculta and rendered by Jolteon or by a three.js studio scene.
+4. **Sculpta path-traced:** the same object, rendered by Jolteon's path tracer.
+
+`scripts/atelier.py` renders at the exact pixel size and saves PNG, JPEG or WebP. It then checks the result for errors, blank output, cut-off text and mixed routes.
+
+`scripts/atelier.py` is in this skill's folder (normally `~/.claude/skills/atelier/scripts/atelier.py`). Requirements:
+- Python 3.8+ and Chrome or Chromium.
+- three.js r187 is bundled, so everything works offline.
+- Chrome renders on the Intel GPU through Mesa, never the NVIDIA card. Renders run at low priority and pause when the CPU passes 85 °C.
 
 ## 0. Ask before building (always)
 
-Ask before every new image, including remakes and "the same image again". Use AskUserQuestion in two rounds of up to 4 questions each. Skip a question only if the user already answered it in this request. Put the best fit first and mark it "(Recommended)". For a remake, offer the last choice as "(last time)". Never reuse earlier answers without asking.
+Ask before every new image, including remakes and "the same image again". Use AskUserQuestion in two rounds of up to 4 questions each.
+
+- Skip a question only if the user already answered it in this request.
+- Ask only what changes the result.
+- Put the best fit first, mark it "(Recommended)" and give the reason in its description.
+- For a remake, offer the last choice as "(last time)". Never reuse earlier answers without asking.
 
 **Round 1:**
 
-1. **Route**, with the time to build at 1920x1080 on this laptop (4-core CPU, Intel GPU):
-   - **2D (canvas / SVG / HTML):** flat, poster and generative images. About 3 s.
-   - **3D three.js:** stylised 3D scenes, organic shapes, characters, particles. About 5-10 s.
-   - **3D Sculta + three.js:** precise solid objects (watches, machines, products, furniture), modelled in Sculta and lit in three.js. About 10 s, or about 30 s at 4K.
-   - **3D Sculta + Jolteon:** fast mode about 4 s. Path-traced mode (real glass and reflections, 64 samples) about 12 s at 1080p and about 1 min at 4K.
+1. **Route.** Show each route's time per image at 1920x1080 on this laptop (4-core CPU, Intel GPU). 4K takes about 5x as long. Writing the scene takes longer than rendering it.
 
-   Time grows with the pixel count: 4K takes about 4x as long as 1080p. If the user picks a Sculta route and `python3 scripts/atelier.py doctor` shows the engines missing, show the install steps it prints and offer 2D or three.js instead.
-2. **Shape:** 16:9 landscape, 9:16 portrait, 1:1 square, 4:5 feed post, or a preset (`atelier.py presets`, e.g. YouTube thumbnail, A4).
-3. **Resolution:** 1080p (standard), 1440p, 4K (3840x2160), or 1024x1024. For print, use `--scale 2`.
-4. **Format:** PNG (default), JPEG or WebP, and whether the background should be transparent (PNG/WebP only).
+   | Route | Use it for | Render time (1080p) |
+   |---|---|---|
+   | 1. 2D | posters, thumbnails, logos, icons, flat illustration, diagrams, generative art, text-heavy layouts | about 3 s |
+   | 2. three.js | stylised 3D, organic shapes, characters, particles, isometric dioramas, abstract 3D | about 5 s (4K about 30 s) |
+   | 3. Sculpta fast | precise hard-surface objects: watches, machines, products, furniture, CAD parts | about 4 s, plus about 10 s the first time a model is built |
+   | 4. Sculpta path-traced | the same objects with real glass, liquid and reflections | about 12 s at 64 samples (4K about 1 min) |
+
+   Recommend a route from the subject: text and flat → 2D; soft or organic 3D → three.js; an engineered object → Sculpta fast; glass or "photoreal" → path-traced. For routes 3 and 4, run `atelier.py doctor` first. If the engines are missing, show the install steps it prints and offer route 1 or 2.
+2. **Shape:** 16:9 landscape, 9:16 portrait, 1:1 square, 4:5 feed post, or a preset (`atelier.py presets`: youtube-thumbnail, story, a4, linkedin-banner, …).
+3. **Resolution:** 1080p (standard), 1440p, 4K, or 1024x1024. For print, use `--scale 2` or a print preset.
+4. **Purpose and format** (only when unclear): where it will be used (thumbnail, ad, wallpaper, print, website), PNG, JPEG or WebP, and transparent background (PNG/WebP, routes 1-2).
 
 **Round 2:**
 
-1. **Style:** list them all, grouped by family. 2D: flat illustration, gradient / glassy, line art / blueprint, paper cut, pixel art, generative / noise, risograph, neon / synthwave, watercolour. 3D: premium product studio, soft studio, cinematic, isometric, clay, metallic, glass, plastic, matte or glossy. Recipes are in `references/scenes.md`.
+1. **Style:** list the styles for the chosen route from `references/director.md` section 5, with the best fit first.
 2. **Background:** dark, light, gradient, scene, or transparent.
-3. **Text:** none, or the exact words. Copy them character for character.
-4. **Extras**, multi-select, only for 3D: depth of field, ambient occlusion, reflections, or several variations (`--variations N`).
+3. **Text:** none, exact words from the user, or "write it for me" (Claude drafts the copy and shows it before building).
+4. **Extras**, multi-select:
+   - a reference image or link to match (see 1b);
+   - several variations (`--variations N`);
+   - for 3D: depth of field, ambient occlusion, or a camera angle (hero three-quarter, front, low hero, top-down, macro).
 
-Then build the image with no further questions.
+## 1. Brief first
 
-## 1. Pin the brief
+Before writing any code, write a brief of 3-6 lines:
+- subject and focal point;
+- composition (where the subject and the text sit);
+- camera and lens (3D);
+- light;
+- palette (dominant, secondary, accent);
+- the exact copy.
 
-The subject comes from the request. Defaults when the user says "just make it": 1920x1080, PNG, a palette from `palettes` in `lib/atelier.js`, seed 1.
+Use `references/director.md` sections 1-4.
 
-## 2. Pick the medium
+- If Claude wrote any of the copy, or the brief is a big creative leap, show the brief and wait for approval.
+- If the user gave the exact words and a clear subject, show the brief in one line and build.
+- Defaults when the user says "just make it": 1920x1080, PNG, seed 1. Pick the route and style yourself and say which you picked.
 
-| Medium | Best for | Template |
-|---|---|---|
-| Canvas 2D | Generative art, textures, noise landscapes, particles, painterly effects | `canvas2d` |
-| SVG | Logos, icons, flat illustration, charts, diagrams, anything that needs crisp shapes | `svg` |
-| HTML/CSS | Posters, thumbnails, social cards, quote images, layouts with lots of text | `poster` |
-| three.js | 3D objects, product-style shots, soft shadows, reflections, depth of field | `three` |
-| three.js orthographic | Isometric rooms, cities and dioramas | `isometric` |
-| Sculta + three.js | Precise solid objects: mechanisms, products, furniture, CAD-style parts | `sculta` (loads a GLB) |
-| Sculta + Jolteon | The same objects without a browser, or path-traced for real glass | `render3d` |
+## 1b. References (optional)
 
-Mix freely: a three.js scene can carry an HTML title on top, and a poster can include an SVG.
+When the user gives a reference image or link, follow `references/director.md` section 7:
+1. Run `atelier.py analyze <file-or-url>` for palette, tone, contrast, saturation, warmth and the detail grid.
+2. Open local images with Read and look at them.
+3. Write what you will borrow and what you won't.
 
-## 3. Write the scene
+Never describe a reference you could not open, and never copy its logo, characters or text. Downloads go to a temp folder that is always deleted.
 
-```bash
-python3 scripts/atelier.py new three my-scene.html   # copy a starter, then edit it
-```
+## 2. Build by route
 
-Read `references/scenes.md` before writing a scene. It covers the contract, the helpers, three.js lighting recipes and the style recipes. The rules that matter most:
+Read `references/scenes.md` before writing a scene. It covers the contract, helpers, lighting and style recipes. Write every scene and test render in one scratch folder, `/tmp/atelier-<name>/`.
 
-- Define `window.atelier = { render({ w, h, seed, t, scale }) { ... } }`. It may be `async`. Atelier calls it once and screenshots when it resolves.
-- Size everything from `w` and `h`. Never hard-code pixel sizes, so the same scene works at any size.
-- Use `rng(seed)` from `/_atelier/atelier.js` for randomness. Never use `Math.random()` or `Date.now()`. The same seed must give the same image.
-- Load files from the scene's own folder or `/_atelier/`. No CDN links: Atelier must work offline.
-- For three.js, create the renderer with `preserveDrawingBuffer: true`.
-
-## 4. Render
+### Routes 1 and 2 (HTML scenes)
 
 ```bash
-python3 scripts/atelier.py render my-scene.html --size youtube-thumbnail -o thumb.png
-python3 scripts/atelier.py render logo.html --size 1024x1024 --transparent -o logo.png
-python3 scripts/atelier.py render art.html --size 4k --variations 4          # seeds 1-4
-python3 scripts/atelier.py render orbit.html --size hd --at 0,1.5,3          # animated scene at three times
-python3 scripts/atelier.py render poster.html --size a4 --scale 2 -o print.jpg --quality 95
+python3 scripts/atelier.py new poster /tmp/atelier-x/scene.html   # templates: canvas2d svg poster three isometric sculta
+python3 scripts/atelier.py render /tmp/atelier-x/scene.html --route 2d --size youtube-thumbnail -o thumb.png
+python3 scripts/atelier.py render /tmp/atelier-x/scene.html --route three --size 4k --variations 3
+python3 scripts/atelier.py render logo.html --route 2d --size logo --transparent
+python3 scripts/atelier.py render poster.html --route 2d --size a4 --scale 2 -o print.jpg --quality 95
 ```
 
-Atelier prints one line per image, then `checks: ok` or a list of problems. Images are never overwritten: a taken name gets `-2`, `-3`. Every image gets a sidecar `<image>.json` holding the scene source, size, seed and problems, so any image can be recreated later.
+- Always pass `--route`. Atelier refuses a scene that mixes routes. Route 2d must not import three.js. Route three must use three.js, and any visible HTML text on top of the canvas is flagged.
+- **All text in route 2 is drawn in WebGL**:
+  - `overlay(THREE, w, h, draw)` for screen-space headlines and labels;
+  - `textPlane(THREE, text, opts)` for text that sits in the 3D world;
+  - both come from `/_atelier/atelier.js`.
+  - Never use an HTML div on top of the canvas.
+- Scene rules:
+  - Define `window.atelier = { render({ w, h, seed, t, scale }) { ... } }`. It may be `async`.
+  - Size everything from `w` and `h`.
+  - Use `rng(seed)`, never `Math.random()` or `Date.now()`.
+  - No CDN links.
+  - Create three.js renderers with `preserveDrawingBuffer: true`.
 
-## 4b. Precise 3D objects (Sculta)
+### Routes 3 and 4 (Sculta)
 
-Use Sculta when the subject is a hard-surface object with exact parts. Organic forms, characters and particles stay in plain three.js. Both can share one image: load the Sculta GLB into a three.js scene that also has three.js-built parts.
+Read Sculta's own `SKILL.md` in `$STACK_REPOS/sculta` for its modelling syntax before writing a `.sculta` file. Don't guess primitives.
 
 ```bash
-python3 scripts/atelier.py sculpt watch.sculta            # Sculta model -> watch.glb (cached)
-python3 scripts/atelier.py new sculta watch.html          # three.js studio scene that loads model.glb
-#   edit LOOK in watch.html: model, az/el, fill, key light, floor, dof, ao, clay
-python3 scripts/atelier.py render watch.html --size 4k -o watch.png
-python3 scripts/atelier.py render3d watch.glb --engine pt --size 1920x1080 -o watch-pt.png   # Jolteon path tracer
+python3 scripts/atelier.py sculpt watch.sculta                       # -> watch.glb (cached)
+python3 scripts/atelier.py render3d watch.sculta --size 1920x1080 --title "Chronos One" --kicker "Titanium edition" -o watch.png    # route 3, Jolteon fast
+python3 scripts/atelier.py render3d watch.sculta --engine pt --spp 64 --az 30 --el 22 -o watch-pt.png                              # route 4, path-traced
 ```
 
-- Read Sculta's own `SKILL.md` in `$STACK_REPOS/sculta` (default `~/EscaNor/3d-engines`) for its modelling syntax before you write a `.sculta` file. Don't guess primitives.
-- `sculpt` runs Sculta, then cleans the mesh with Hullyeah when it is installed. GLBs are cached in `~/.cache/atelier/glb`, keyed by the source.
-- Sculta's own PNG preview is only a check. It is not a final render.
-- The engines run only on the CPU and Intel GPU. If they are missing, `doctor` lists the install commands. Never install anything without asking the user, and never pretend a model was made.
-- "Photoreal" means `render3d --engine pt`. Even then, say it is a clean studio render, not a photograph.
+- Route 3 can also use the three.js studio scene (`new sculta`, then edit LOOK: model, angle, fill, lights, floor, DoF, AO, `title`/`kicker`). Render it with `render` (no `--route`). Choose this when you need depth of field, ambient occlusion or three.js-built props around the model.
+- Text on routes 3 and 4: `--title`, `--kicker`, `--ink` (Montserrat, bottom-left). The studio scene uses LOOK.title/kicker.
+- Camera: `--az --el --fov --fill`. The shot table is in `director.md` section 2.
+- "Photoreal" means route 4. Even then, say it is a clean studio render, not a photograph.
+- Never install the engines without asking, and never pretend a model was made.
 
-## 5. Look, then fix
+## 3. Look, then fix (required)
 
-Open every image with the Read tool and look at it before showing the user. Check:
+Open every image with the Read tool and look at it before showing it. Atelier prints `checks: ok` or a list of problems. Then check by eye:
+- the focal point reads first;
+- the text is spelled exactly, readable at final size and inside the safe margin;
+- the palette matches the brief;
+- there is no blank, black or washed-out output;
+- 3D has a clear key light and a contact shadow;
+- nothing on the anti-slop list in `director.md` section 6 applies.
 
-- the subject is recognisable and centred where intended
-- the text is spelled exactly as given, readable at the final size, and not clipped
-- the colours match the brief, and nothing is blank, black or washed out
-- the 3D lighting has a clear key light, visible shadows and no black silhouettes
+A thumbnail must still read at 320 px wide. Fix and re-render until clean.
 
-Fix every reported problem and anything that looks wrong, then re-render. A thumbnail must still read when shrunk to 320 px wide.
+## 4. Deliver and clean up
 
-## 6. Deliver
-
-Give the user the image path(s), the size, the seed, and one line on what to change next. Offer a variation, a different size or a different style.
-
-To change an image later, edit its scene and re-render. The scene source is in the sidecar `.json` if the HTML file is gone.
+- Final images go to `$ATELIER_OUT_DIR` (default `~/Atelier-Production`) unless the user names a path.
+- Give the path(s), size, route, seed, and one line on what could change next.
+- Each image gets a sidecar `<image>.json` with the scene source, size, seed, route and problems, so it can be recreated.
+- Images are never overwritten: a taken name gets `-2`, `-3`.
+- **Cleanup:**
+  - After the final image is verified, delete the scratch folder `/tmp/atelier-<name>/`.
+  - Never delete the user's files, the final images or their sidecars.
+  - If the render failed or checks still flag problems, keep the scratch folder and say where it is.
 
 ## Rules
 
-- Make original work. Don't copy logos, trademarks, characters or a living artist's signature style. Make something new in the spirit of what was asked.
-- Never put real people's faces or likenesses into images meant to deceive.
-- Photorealism is out of scope: Atelier makes stylised 2D and 3D. If the user needs a photo, say so plainly.
-- Very large renders (above about 120 megapixels) are slow. Render smaller with `--scale`, or split the image into tiles.
+- Make original work. Don't copy logos, trademarks, characters or a living artist's signature style.
+- Never put real people's likenesses into images meant to deceive.
+- Routes 1-3 make stylised images. Route 4 is a clean studio render, not a photo. If the user needs a real photograph, say so.
+- Very large renders (above about 120 megapixels) are slow: use `--scale` or tiles. Tell the user the time for anything over 1 minute.
+
+## Settings (environment)
+
+| Variable | Purpose | Default |
+|---|---|---|
+| `ATELIER_OUT_DIR` | where final images go | `~/Atelier-Production` |
+| `ATELIER_CHROME` | Chrome binary | auto-detected |
+| `ATELIER_GPU` | `0` forces software rendering in Chrome | Intel GPU via Mesa (never the NVIDIA GPU) |
+| `ATELIER_MAX_TEMP` | pause rendering above this CPU temperature (°C) | 85 |
+| `ATELIER_TIMEOUT` | seconds per render | 120 |
+| `ATELIER_CACHE` | cache for built Sculta models | `~/.cache/atelier` |
+| `STACK_REPOS` | folder with the Sculta, Hullyeah and Jolteon repos | `~/.atelier/3d-engines`, else `~/.prism/3d-engines` |
 
 ## Troubleshooting
 
 | Message | Fix |
 |---|---|
 | `never defined window.atelier.render()` | A syntax or import error stopped the script. Fix the listed page error. |
-| `page error: ... 404 ... ` | A file path is wrong. Use a path relative to the scene, or `/_atelier/...`. |
-| `image is one flat colour` | Nothing was drawn. Check the camera, the canvas size, or `preserveDrawingBuffer`. |
+| `page error: ... 404 ...` | A file path is wrong. Use a path relative to the scene, or `/_atelier/...`. |
+| `route 2d ... imports three.js` / `route three needs a three.js scene` | Wrong route for the scene. Rewrite it in one medium. |
+| `route three draws text in WebGL ..., but the page shows HTML text` | Move the text into `overlay()` or `textPlane()`. |
+| `image is one flat colour` | Nothing was drawn. Check the camera, canvas size, or `preserveDrawingBuffer`. |
 | `text cut off at the edge` | Shrink the text or move it inside the frame. |
 | `asked for a transparent background but the image is fully opaque` | Remove the background colour (`scene.background = null`, no body background). |
-| `Chrome or Chromium not found` | Install Chrome, or set `ATELIER_CHROME` to its path. `atelier.py doctor` shows what it found. |
+| `Chrome or Chromium not found` | Install Chrome, or set `ATELIER_CHROME`. `atelier.py doctor` shows what it found. |
+| Sculta engines missing | `atelier.py doctor` prints the install steps. Ask before installing. |

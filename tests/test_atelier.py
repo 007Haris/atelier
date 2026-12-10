@@ -170,6 +170,44 @@ window.atelier = { render({ w, h }) {
             self.assertEqual(p.returncode, 2)
             self.assertIn(needle, p.stderr)
 
+    def test_routes_are_enforced(self):
+        three = ROOT / "templates" / "three.html"
+        for scene, route, needle in ((self.dir / "seeded.html", "three", "route three needs a three.js scene"),
+                                     (three, "2d", "imports three.js")):
+            p = self.run_atelier("render", scene, "--route", route, "--size", "320x180", "-o", self.dir / "x.png")
+            self.assertEqual(p.returncode, 2, p.stdout + p.stderr)
+            self.assertIn(needle, p.stderr)
+        for scene, route in ((self.dir / "seeded.html", "2d"), (three, "three")):
+            p = self.run_atelier("render", scene, "--route", route, "--size", "320x180", "-o", self.dir / f"{route}.png")
+            self.assertEqual(p.returncode, 0, p.stderr)
+            self.assertIn("checks: ok", p.stdout)
+
+    def test_html_text_on_three_route_is_flagged(self):
+        html = (ROOT / "templates" / "three.html").read_text().replace(
+            "</body>", '<h1 style="position:fixed;top:10px;left:10px;color:#fff">Hello</h1></body>')
+        self.assertIn("Hello", html)
+        p = self.run_atelier("render", self.scene("t.html", html), "--route", "three", "--size", "480x270",
+                             "-o", self.dir / "t.png")
+        self.assertIn("page shows HTML text", p.stdout + p.stderr)
+
+    def test_analyze_reference(self):
+        self.run_atelier("render", self.dir / "seeded.html", "--size", "320x180", "-o", self.dir / "ref.png")
+        p = self.run_atelier("analyze", self.dir / "ref.png", "--json")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn("palette", p.stdout)
+        data = json.loads(p.stdout.strip().splitlines()[-1])
+        self.assertEqual((data["w"], data["h"]), (320, 180))
+        self.assertTrue(data["palette"][0]["hex"].startswith("#"))
+        self.assertNotEqual(self.run_atelier("analyze", self.dir / "nope.png").returncode, 0)
+
+    def test_default_out_dir(self):
+        out = self.dir / "prod"
+        p = subprocess.run([sys.executable, str(SCRIPT), "render", str(self.dir / "seeded.html"), "--size", "64x64"],
+                           capture_output=True, text=True, timeout=180, cwd=self.dir,
+                           env={**__import__("os").environ, "ATELIER_OUT_DIR": str(out)})
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual(len(list(out.glob("*.png"))), 1, p.stdout)
+
     def test_new_copies_template_once(self):
         dest = self.dir / "mine.html"
         p = self.run_atelier("new", "three", dest)
@@ -265,6 +303,14 @@ class Sculta3DTest(unittest.TestCase):
         self.assertEqual(p.returncode, 0, p.stderr)
         self.assertEqual(png_info(self.dir / "j.png")[:2], (320, 180))
         self.assertGreater(lit_share(self.dir / "j.png"), 0.01, "model not visible")
+
+
+    def test_jolteon_title(self):
+        p = self.run_atelier("render3d", self.glb, "--size", "480x270", "--title", "Chronos One",
+                             "--kicker", "Titanium", "-o", self.dir / "t.png")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn("checks: ok", p.stdout)
+        self.assertEqual(png_info(self.dir / "t.png")[:2], (480, 270))
 
 
 class OfflineTest(unittest.TestCase):

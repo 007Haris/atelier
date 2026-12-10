@@ -7,8 +7,10 @@ window.atelier.render({w, h, seed, t, scale}). Atelier opens it in headless Chro
 exact size and saves PNG, JPEG or WebP, plus a JSON sidecar holding the source and settings.
 
   render   scene.html -> image(s), with checks for errors, blank output and cut-off text
+           (--route 2d|three refuses a scene that mixes routes)
   sculpt   model.sculta -> model.glb with Sculta, for the `sculta` three.js template (optional engines)
   render3d model.sculta|.glb -> image rendered by Jolteon: fast engine or path tracer (optional engines)
+  analyze  image file or URL -> palette, light, contrast and shape of a reference image
   new      copy a starter template (canvas2d, svg, poster, three, isometric, sculta)
   presets  list size presets
   doctor   show the Chrome, three.js and 3D engines Atelier will use
@@ -51,6 +53,8 @@ PRESETS = {
     "a4": (2480, 3508), "a4-landscape": (3508, 2480), "letter": (2550, 3300),
     "poster": (3600, 5400), "slide": (1920, 1080),
 }
+OUT_DIR = Path(os.environ.get("ATELIER_OUT_DIR") or Path.home() / "Atelier-Production").expanduser()
+ROUTES = ("2d", "three", "sculpta", "sculpta-pt")
 FORMATS = {".png": "png", ".jpg": "jpeg", ".jpeg": "jpeg", ".webp": "webp"}
 EXT = {"png": ".png", "jpeg": ".jpg", "webp": ".webp"}
 
@@ -62,6 +66,34 @@ def die(msg, code=1):
 
 def warn(msg):
     print(f"atelier: warning: {msg}", file=sys.stderr)
+
+
+def lowprio():
+    """Child processes run at nice 10 so the desktop stays responsive while rendering."""
+    if hasattr(os, "nice"):
+        os.nice(10)
+
+
+def cpu_temp():
+    """Hottest thermal zone in degrees C, or None where the OS doesn't expose it (macOS, Windows)."""
+    temps = []
+    for z in Path("/sys/class/thermal").glob("thermal_zone*/temp"):
+        try:
+            temps.append(int(z.read_text()) / 1000)
+        except (OSError, ValueError):
+            pass
+    return max(temps) if temps else None
+
+
+def cool_down(hot=None):
+    """Pause before starting heavy work while the CPU is above ATELIER_MAX_TEMP (85 C), until it drops 10 C."""
+    hot = hot or float(os.environ.get("ATELIER_MAX_TEMP", 85))
+    t = cpu_temp()
+    if t is None or t < hot:
+        return
+    print(f"atelier: CPU at {t:.0f} C, pausing until it cools", file=sys.stderr, flush=True)
+    while (t := cpu_temp()) is not None and t > hot - 10:
+        time.sleep(3)
 
 
 def sidecar(image):
@@ -176,13 +208,18 @@ def find_chrome():
 class Chrome:
     def __init__(self, w, h):
         self.dir = tempfile.mkdtemp(prefix="atelier-chrome-")
+        # WebGL on the integrated GPU (Mesa) unless ATELIER_GPU=0; the env pins Mesa so a discrete NVIDIA GPU stays off
+        gpu = ["--enable-gpu", "--use-angle=gl", "--ignore-gpu-blocklist"] if os.environ.get("ATELIER_GPU", "1") != "0" \
+            else ["--enable-unsafe-swiftshader"]
+        env = {**os.environ, "DRI_PRIME": "0", "__NV_PRIME_RENDER_OFFLOAD": "0", "__GLX_VENDOR_LIBRARY_NAME": "mesa"}
         self.proc = subprocess.Popen(
             [find_chrome(), "--headless=new", "--remote-debugging-port=0", f"--user-data-dir={self.dir}",
-             "--no-first-run", "--no-default-browser-check", "--hide-scrollbars", "--mute-audio",
-             "--enable-unsafe-swiftshader", "--disable-background-timer-throttling",
+             "--no-first-run", "--no-default-browser-check", "--hide-scrollbars", "--mute-audio", *gpu,
+             "--disable-background-timer-throttling",
              "--disable-renderer-backgrounding", "--disable-backgrounding-occluded-windows",
              f"--window-size={max(w, 800)},{max(h, 600)}", "about:blank"],
-            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=env,
+            preexec_fn=lowprio if os.name == "posix" else None)
         self.errors, self.n = [], 0
         port_file, deadline = Path(self.dir) / "DevToolsActivePort", time.time() + 30
         try:
@@ -320,6 +357,51 @@ OVERFLOW = """(() => {
 })()"""
 
 
+# Visible HTML text on the page (the three route draws all text in WebGL).
+DOM_TEXT = """(() => {
+  const w = document.createTreeWalker(document.body || document.documentElement, NodeFilter.SHOW_TEXT), out = [];
+  while (w.nextNode() && out.length < 3) {
+    const n = w.currentNode, el = n.parentElement;
+    if (!el || !n.textContent.trim() || ['SCRIPT','STYLE','TITLE'].includes(el.tagName)) continue;
+    const cs = getComputedStyle(el), r = el.getBoundingClientRect();
+    if (cs.display !== 'none' && cs.visibility !== 'hidden' && +cs.opacity > 0 && r.width && r.height)
+      out.push(n.textContent.trim().slice(0, 40));
+  }
+  return out;
+})()"""
+
+# Reference analysis: palette (shares), brightness, contrast, saturation, warmth, where the detail sits.
+PALETTE = """(async (url) => {
+  const bmp = await createImageBitmap(await (await fetch(url)).blob());
+  const s = 128, c = new OffscreenCanvas(s, s), x = c.getContext('2d', {willReadFrequently: true});
+  x.drawImage(bmp, 0, 0, s, s);
+  const d = x.getImageData(0, 0, s, s).data, bins = new Map(), L = new Float32Array(s * s);
+  let sum = 0, sat = 0, warm = 0, n = 0;
+  for (let i = 0, p = 0; i < d.length; i += 4, p++) {
+    const r = d[i], g = d[i+1], b = d[i+2], mx = Math.max(r, g, b), mn = Math.min(r, g, b);
+    L[p] = 0.2126*r + 0.7152*g + 0.0722*b; sum += L[p]; n++;
+    sat += mx ? (mx - mn) / mx : 0; warm += (r - b) / 255;
+    const k = (r >> 5) << 6 | (g >> 5) << 3 | (b >> 5), e = bins.get(k) || [0, 0, 0, 0];
+    e[0]++; e[1] += r; e[2] += g; e[3] += b; bins.set(k, e);
+  }
+  const mean = sum / n;
+  let v = 0; for (const l of L) v += (l - mean) ** 2;
+  const sorted = [...L].sort((a, b) => a - b), q = (f) => sorted[Math.floor(f * (n - 1))];
+  const hx = (v) => Math.round(v).toString(16).padStart(2, '0');
+  const pal = [...bins.values()].sort((a, b) => b[0] - a[0]).slice(0, 8)
+    .map(e => ({hex: '#' + hx(e[1]/e[0]) + hx(e[2]/e[0]) + hx(e[3]/e[0]), share: +(e[0] / n).toFixed(3)}));
+  const g3 = Array.from({length: 9}, () => 0);
+  for (let y = 1; y < s - 1; y++) for (let xx = 1; xx < s - 1; xx++) {
+    const p = y * s + xx, e = Math.abs(L[p+1] - L[p-1]) + Math.abs(L[p+s] - L[p-s]);
+    g3[Math.min(2, Math.floor(y * 3 / s)) * 3 + Math.min(2, Math.floor(xx * 3 / s))] += e;
+  }
+  const tot = g3.reduce((a, b) => a + b, 0) || 1;
+  return {w: bmp.width, h: bmp.height, mean: Math.round(mean), contrast: Math.round(Math.sqrt(v / n)),
+          shadows: Math.round(q(0.05)), highlights: Math.round(q(0.95)), saturation: +(sat / n).toFixed(2),
+          warmth: +(warm / n).toFixed(2), palette: pal, detail: g3.map(e => +(e / tot).toFixed(2))};
+})"""
+
+
 def parse_size(text):
     text = text.strip().lower()
     if text in PRESETS:
@@ -345,7 +427,17 @@ def problems_from(stats, transparent):
     return p
 
 
-def render(scene, jobs, w, h, scale, fmt, quality, transparent, timeout):
+def route_problems(source, route):
+    """Static half of the route check: which engine the scene's source uses."""
+    three = bool(re.search(r"""from\s*["'](three|/_atelier/three/)|"three"\s*:""", source))
+    if route == "2d" and three:
+        return ["route 2d uses Canvas 2D, SVG and HTML/CSS only, but this scene imports three.js (use --route three)"]
+    if route == "three" and not three:
+        return ["route three needs a three.js scene, but this one does not import three.js"]
+    return []
+
+
+def render(scene, jobs, w, h, scale, fmt, quality, transparent, timeout, route=None):
     """jobs: list of (out_path, seed, t). Renders each, returns a list of result dicts."""
     scene = Path(scene).resolve()
     if not scene.is_file():
@@ -377,6 +469,9 @@ def render(scene, jobs, w, h, scale, fmt, quality, transparent, timeout):
                         ".then(() => Promise.all([...document.images].map(i => i.decode().catch(() => {}))))"
                         ".then(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(() => r(true)))))")
             cut = chrome.eval(OVERFLOW) or []
+            if route == "three":
+                cut += [f"route three draws text in WebGL (overlay/textPlane), but the page shows HTML text: \"{t}\""
+                        for t in chrome.eval(DOM_TEXT) or []]
             shot = {"format": fmt, "fromSurface": True}
             if fmt != "png":
                 shot["quality"] = quality
@@ -393,7 +488,7 @@ def render(scene, jobs, w, h, scale, fmt, quality, transparent, timeout):
                 problems.append(f"image is {stats['w']}x{stats['h']}, expected {round(w * scale)}x{round(h * scale)}")
             meta = {"image": out.name, "scene": str(scene), "size": [w, h], "scale": scale,
                     "pixels": [stats["w"], stats["h"]], "seed": seed, "t": t, "format": fmt,
-                    "transparent": transparent, "created": datetime.datetime.now().isoformat(timespec="seconds"),
+                    "transparent": transparent, "route": route, "created": datetime.datetime.now().isoformat(timespec="seconds"),
                     "problems": problems, "source": source}
             sidecar(out).write_text(json.dumps(meta, indent=2))
             results.append({"out": out, "pixels": (stats["w"], stats["h"]), "bytes": len(data), "seed": seed,
@@ -401,6 +496,7 @@ def render(scene, jobs, w, h, scale, fmt, quality, transparent, timeout):
     finally:
         chrome.close()
         srv.shutdown()
+        srv.server_close()
     return results
 
 
@@ -428,7 +524,14 @@ def cmd_render(a):
         base = Path(a.out)
         base = base.with_suffix(EXT[fmt]) if base.suffix.lower() not in FORMATS else base
     else:
-        base = Path(a.out_dir or os.environ.get("ATELIER_OUT_DIR") or "atelier-images") / (scene.stem + EXT[fmt])
+        base = Path(a.out_dir or OUT_DIR).expanduser() / (scene.stem + EXT[fmt])
+    route = getattr(a, "route", None)
+    if route in ("sculpta", "sculpta-pt"):
+        die(f"route {route} renders with `render3d` (Jolteon), not `render`", 2)
+    if route and Path(a.scene).is_file():
+        bad = route_problems(Path(a.scene).read_text("utf-8", "replace"), route)
+        if bad:
+            die(bad[0], 2)
     jobs = []
     for s in seeds:
         for t in times:
@@ -438,7 +541,7 @@ def cmd_render(a):
             out.parent.mkdir(parents=True, exist_ok=True)
             out.touch()  # reserve the name so the next job in this run can't take it
     try:
-        results = render(scene, jobs, w, h, scale, fmt, a.quality, a.transparent, a.timeout)
+        results = render(scene, jobs, w, h, scale, fmt, a.quality, a.transparent, a.timeout, route)
     except BaseException:
         for out, _, _ in jobs:
             if out.exists() and out.stat().st_size == 0:
@@ -453,6 +556,62 @@ def cmd_render(a):
         bad += bool(r["problems"])
     print("checks: ok" if not bad else f"checks: {bad} image(s) with problems (listed above). Fix the scene and re-render.")
     return 3 if bad and a.strict else 0
+
+
+def html_escape(t):
+    return t.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace('"', "&quot;")
+
+
+def cmd_analyze(a):
+    """Measure a reference image (file or URL): palette, light, contrast, warmth and where the detail sits."""
+    src, tmp = a.image, None
+    try:
+        if re.match(r"https?://", src):
+            tmp = tempfile.mkdtemp(prefix="atelier-ref-")
+            name = re.sub(r"[^\w.-]", "_", Path(urllib.parse.urlsplit(src).path).name) or "ref"
+            path = Path(tmp) / name
+            path.write_bytes(http(src, headers={"User-Agent": "Mozilla/5.0"}, timeout=60))
+        else:
+            path = Path(src).expanduser().resolve()
+            if not path.is_file():
+                die(f"no such image: {src}", 2)
+        srv = ThreadingHTTPServer(("127.0.0.1", 0), partial(Handler, directory=str(path.parent)))
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        chrome = Chrome(800, 600)
+        try:
+            chrome.call("Runtime.enable")
+            chrome.call("Page.enable")
+            chrome.call("Page.navigate", url=f"http://127.0.0.1:{srv.server_port}/")
+            deadline = time.time() + 30
+            while chrome.eval("document.readyState") != "complete":
+                if time.time() > deadline:
+                    die("analysis page did not load")
+                time.sleep(0.1)
+            st = chrome.eval(f"{PALETTE}('/{urllib.parse.quote(path.name)}')")
+        finally:
+            chrome.close()
+            srv.shutdown()
+            srv.server_close()
+    finally:
+        if tmp:
+            shutil.rmtree(tmp, ignore_errors=True)   # downloaded references never stay behind
+    if not st:
+        die(f"could not read {src} as an image")
+    w, h = st["w"], st["h"]
+    tone = "dark/low-key" if st["mean"] < 85 else "bright/high-key" if st["mean"] > 170 else "mid-key"
+    con = "high" if st["contrast"] > 65 else "low/soft" if st["contrast"] < 35 else "medium"
+    sat = "muted" if st["saturation"] < 0.2 else "vivid" if st["saturation"] > 0.5 else "moderate"
+    warm = "warm" if st["warmth"] > 0.06 else "cool" if st["warmth"] < -0.06 else "neutral"
+    names = ["top-left", "top", "top-right", "left", "centre", "right", "bottom-left", "bottom", "bottom-right"]
+    busiest = sorted(range(9), key=lambda i: -st["detail"][i])[:2]
+    print(f"{src}\n  size {w}x{h} (aspect {w / h:.3f})")
+    print(f"  light {tone}: mean {st['mean']}, shadows {st['shadows']}, highlights {st['highlights']}")
+    print(f"  contrast {con} ({st['contrast']}), colour {sat} ({st['saturation']}), {warm} ({st['warmth']:+})")
+    print("  palette " + "  ".join(f"{p['hex']} {p['share'] * 100:.0f}%" for p in st["palette"]))
+    print(f"  detail sits {names[busiest[0]]} and {names[busiest[1]]} "
+          f"(3x3 grid {' '.join(f'{v:.2f}' for v in st['detail'])}); quiet areas are where text fits")
+    if a.json:
+        print(json.dumps(st))
 
 
 def cmd_new(a):
@@ -478,7 +637,9 @@ def cmd_doctor(a):
     path = find_chrome()
     ver = subprocess.run([path, "--version"], capture_output=True, text=True).stdout.strip()
     three = re.search(r"REVISION = '(\d+)'", (LIB / "three" / "three.core.js").read_text())
-    print(f"chrome: {path} ({ver or 'version unknown'})")
+    print(f"chrome: {path} ({ver or 'version unknown'}), "
+          f"{'Intel/Mesa GPU' if os.environ.get('ATELIER_GPU', '1') != '0' else 'software (ATELIER_GPU=0)'}")
+    print(f"output: {OUT_DIR}")
     print(f"three.js: r{three.group(1) if three else '?'} bundled at {LIB / 'three'}")
     print(f"templates: {', '.join(sorted(p.stem for p in TEMPLATES.glob('*.html')))}")
     import sculpt
@@ -514,6 +675,7 @@ def cmd_render3d(a):
     w, h = parse_size(a.size)
     pw, ph = round(w * a.scale), round(h * a.scale)
     with tempfile.TemporaryDirectory(prefix="atelier-3d-") as tmp:
+        cool_down()
         t0 = time.time()
         try:
             sculpt.still(src, Path(tmp) / "hero.png", pw, ph, a.engine, a.spp, a.az, a.el, a.fov, a.fill,
@@ -522,10 +684,21 @@ def cmd_render3d(a):
             die(f"jolteon failed on {src}:\n{str(e).strip()[-1500:]}")
         print(f"jolteon {a.engine}: {pw}x{ph} in {time.time() - t0:.1f}s")
         # pass the still through the normal render: formats, checks and sidecar work as for any scene
+        # text is burned in by one fixed treatment (Montserrat, bottom-left), the same on both Sculpta routes
+        text = ""
+        if a.title or a.kicker:
+            m = f"min({w}px,{h}px)"
+            text = (f'<div style="position:fixed;left:calc({m}*.06);right:calc({m}*.06);bottom:calc({m}*.06);'
+                    f"color:{a.ink};font-family:Montserrat,'Helvetica Neue',Arial,sans-serif\">"
+                    f'<div style="font-weight:600;font-size:calc({m}*.022);line-height:1.2;letter-spacing:.12em;text-transform:uppercase;'
+                    f'opacity:.75;margin-bottom:calc({m}*.02)">{html_escape(a.kicker or "")}</div>'
+                    f'<div style="font-weight:800;font-size:calc({m}*.065);line-height:1.05;letter-spacing:-.02em">{html_escape(a.title or "")}</div></div>')
         (Path(tmp) / "scene.html").write_text(
-            '<!doctype html><style>html,body{margin:0;overflow:hidden}img{display:block;width:100vw;height:100vh}'
-            '</style><img src="hero.png"><script>window.atelier={render(){return document.images[0].decode()}}</script>')
+            '<!doctype html><meta charset="utf-8"><style>html,body{margin:0;overflow:hidden}'
+            'img{display:block;width:100vw;height:100vh}</style><img src="hero.png">' + text +
+            '<script>window.atelier={render(){return document.images[0].decode()}}</script>')
         a.scene, a.seed, a.variations, a.at = str(Path(tmp) / "scene.html"), 1, 1, None
+        a.route = None
         return cmd_render(a)
 
 
@@ -539,6 +712,8 @@ def main():
     r.add_argument("--seed", type=int, default=1, help="passed to the scene; same seed, same image")
     r.add_argument("--variations", type=int, default=1, help="render N seeds: seed, seed+1, ...")
     r.add_argument("--at", help="comma-separated times in seconds for animated scenes, e.g. 0,1.5,3")
+    r.add_argument("--route", choices=["2d", "three"], help="refuse a scene that mixes routes: 2d = no three.js, "
+                   "three = three.js with all text in WebGL")
     s = sub.add_parser("sculpt", help="model.sculta -> model.glb (Sculta), for the `sculta` template")
     s.add_argument("model")
     s.add_argument("-o", "--out", help="GLB path (default: next to the model)")
@@ -554,6 +729,12 @@ def main():
     j.add_argument("--el", type=float, default=22, help="camera elevation in degrees (default 22)")
     j.add_argument("--fov", type=float, default=36, help="field of view in degrees (default 36)")
     j.add_argument("--fill", type=float, default=0.62, help="share of the frame the model fills (default 0.62)")
+    j.add_argument("--title", help="headline burned in bottom-left (Montserrat)")
+    j.add_argument("--kicker", help="small uppercase line above the title")
+    j.add_argument("--ink", default="#f2f2f2", help="text colour (default #f2f2f2)")
+    z = sub.add_parser("analyze", help="reference image (file or URL) -> palette, light, contrast, layout")
+    z.add_argument("image")
+    z.add_argument("--json", action="store_true", help="also print the raw measurements as JSON")
     n = sub.add_parser("new", help="copy a starter template")
     n.add_argument("template")
     n.add_argument("dest")
@@ -563,7 +744,7 @@ def main():
     if a.cmd == "render" and not 1 <= a.variations <= 64:
         die("--variations must be 1..64", 2)
     sys.exit({"render": cmd_render, "new": cmd_new, "presets": cmd_presets, "doctor": cmd_doctor,
-              "sculpt": cmd_sculpt, "render3d": cmd_render3d}[a.cmd](a) or 0)
+              "sculpt": cmd_sculpt, "render3d": cmd_render3d, "analyze": cmd_analyze}[a.cmd](a) or 0)
 
 
 def out_args(r):
@@ -572,7 +753,7 @@ def out_args(r):
     r.add_argument("--format", choices=["png", "jpeg", "webp"], help="default: from -o's extension, else png")
     r.add_argument("--quality", type=int, default=92, help="JPEG/WebP quality 1-100 (default 92)")
     r.add_argument("-o", "--out", help="output file (never overwritten; a taken name gets -2, -3)")
-    r.add_argument("--out-dir", help="output folder (default $ATELIER_OUT_DIR or ./atelier-images)")
+    r.add_argument("--out-dir", help="output folder (default $ATELIER_OUT_DIR or ~/Atelier-Production)")
     r.add_argument("--timeout", type=float, default=float(os.environ.get("ATELIER_TIMEOUT", 120)),
                    help="seconds to wait for the scene (default 120)")
     r.add_argument("--strict", action="store_true", help="exit 3 when checks find problems")

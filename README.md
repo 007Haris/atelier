@@ -20,12 +20,16 @@ These are the five starter templates, rendered as they ship.
 | Any style | Flat, gradient, isometric, 3D studio, clay, line art, blueprint, paper cut, pixel art, neon, watercolour, generative. Recipes for each are in [`references/scenes.md`](references/scenes.md) |
 | 2D and 3D | Canvas 2D, SVG and HTML/CSS for 2D. three.js r187 bundled with its add-ons (post-processing, bloom, SSAO, environments, loaders) for 3D |
 | Precise 3D objects | Optional [Sculta](https://github.com/wrong-nebula/sculta) route: models watches, machines, products and furniture as exact solids, exports GLB, then renders in three.js (`sculta` template) or with [Jolteon](https://github.com/wrong-nebula/jolteon), including a path tracer for real glass |
-| Asks first | Before every image Claude asks two short rounds of questions: route (with the expected time for each), shape, resolution, format, then style, background, text and 3D extras |
+| Four routes | 2D, three.js, Sculpta fast and Sculpta path-traced. One route per image, enforced by `--route`. Before every image Claude asks two short rounds: route (with a recommendation and the expected time for each), shape, resolution, purpose, then style, background, text and extras |
+| Brief first | Claude writes a short art-direction brief (focal point, composition, camera, light, palette, exact copy) from [`references/director.md`](references/director.md) and shows copy it wrote before building |
+| References | `analyze` reads a reference image or URL and reports palette, tone, contrast, saturation, warmth and where the detail sits. Downloads are deleted straight away |
+| Text in 3D | three.js text is drawn in WebGL (`overlay`, `textPlane`), never an HTML layer. Sculta renders take `--title` and `--kicker` |
+| Cool and quiet | Chrome renders on the Intel GPU via Mesa (never the NVIDIA card) at low priority and pauses above 85 °C |
 | Formats | PNG, JPEG and WebP, with transparent backgrounds for PNG and WebP |
 | Variations | `--variations 4` renders seeds 1-4. The same seed always gives the same image |
 | Animated scenes | `--at 0,1.5,3` renders the same scene at several moments |
 | Self-checks | Every render is checked for script errors, missing files, blank output, text cut off at the edge, and a "transparent" image that came out opaque. Claude then looks at the image and fixes what's wrong |
-| Reproducible | Every image gets a `.json` sidecar with the full scene source, size and seed. Images are never overwritten |
+| Reproducible | Every image gets a `.json` sidecar with the full scene source, size, seed and route. Images are never overwritten. Final images go to `$ATELIER_OUT_DIR` (default `~/Atelier-Production`) |
 
 ## Install
 
@@ -69,11 +73,13 @@ Or drive it yourself:
 ```bash
 A=~/.claude/skills/atelier/scripts/atelier.py
 python3 $A new three my-scene.html                          # copy a starter template
-python3 $A render my-scene.html --size youtube-thumbnail    # render
-python3 $A render my-scene.html --size 4k --variations 3 -o wall.png
-python3 $A render logo.html --size 1024x1024 --transparent -o logo.png
+python3 $A render my-scene.html --route three --size youtube-thumbnail
+python3 $A render my-scene.html --route three --size 4k --variations 3 -o wall.png
+python3 $A render logo.html --route 2d --size 1024x1024 --transparent -o logo.png
 python3 $A sculpt watch.sculta                              # Sculta model -> watch.glb
+python3 $A render3d watch.sculta --title "Chronos One" -o watch.png   # Jolteon fast
 python3 $A render3d watch.glb --engine pt -o watch.png       # Jolteon path tracer
+python3 $A analyze reference.jpg                            # palette, light, contrast
 python3 $A presets                                          # list size presets
 ```
 

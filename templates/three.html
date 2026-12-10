@@ -1,27 +1,24 @@
 <!doctype html>
 <!-- Atelier scene: three.js 3D. Studio-lit objects with soft shadows, reflections and optional bloom.
      three.js r187 is bundled: import from "three" and "three/addons/...". No internet needed.
-     Text over 3D: put HTML on top of the canvas (see .title below); it is captured too. -->
+     Text is WebGL too: overlay() for screen text, textPlane() for labels in the world. No HTML text. -->
 <html>
 <head>
 <meta charset="utf-8">
 <style>
   html, body { margin: 0; overflow: hidden; background: transparent; }
   canvas { display: block; }
-  .title { position: absolute; left: 6vmin; bottom: 6vmin; font: 800 7vmin/1 system-ui, sans-serif;
-           color: #1d1d1f; letter-spacing: -0.02em; }
 </style>
 <script type="importmap">
 { "imports": { "three": "/_atelier/three/three.module.js", "three/addons/": "/_atelier/three/addons/" } }
 </script>
 </head>
 <body>
-<div class="title">Studio</div>
 <script type="module">
 import * as THREE from "three";
 import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
 import { RoundedBoxGeometry } from "three/addons/geometries/RoundedBoxGeometry.js";
-import { rng } from "/_atelier/atelier.js";
+import { rng, overlay } from "/_atelier/atelier.js";
 
 window.atelier = {
   render({ w, h, seed, t }) {
@@ -81,6 +78,13 @@ window.atelier = {
     }
 
     renderer.render(scene, camera);
+    overlay(THREE, w, h, (ctx) => {
+      const m = Math.min(w, h);
+      ctx.font = `800 ${m * 0.07}px Montserrat, 'Helvetica Neue', Arial, sans-serif`;
+      ctx.fillStyle = "#1d1d1f";
+      ctx.textBaseline = "alphabetic";
+      ctx.fillText("Studio", m * 0.06, h - m * 0.06);
+    }).render(renderer);
   },
 };
 </script>
