@@ -4,7 +4,7 @@
 Python 3.8+ standard library plus Chrome or Chromium. No API keys, no npm, no internet.
 A scene is one HTML file (canvas, SVG, HTML/CSS or three.js) that defines
 window.atelier.render({w, h, seed, t, scale}). Atelier opens it in headless Chrome at the
-exact size and saves PNG, JPEG or WebP, plus a JSON sidecar holding the source and settings.
+exact size and saves PNG, JPEG or WebP, and, with --keep-source, a JSON sidecar holding the source and settings.
 
   render   scene.html -> image(s), with checks for errors, blank output and cut-off text
            (--route 2d|three refuses a scene that mixes routes)
@@ -437,7 +437,7 @@ def route_problems(source, route):
     return []
 
 
-def render(scene, jobs, w, h, scale, fmt, quality, transparent, timeout, route=None):
+def render(scene, jobs, w, h, scale, fmt, quality, transparent, timeout, route=None, keep_source=False):
     """jobs: list of (out_path, seed, t). Renders each, returns a list of result dicts."""
     scene = Path(scene).resolve()
     if not scene.is_file():
@@ -490,7 +490,8 @@ def render(scene, jobs, w, h, scale, fmt, quality, transparent, timeout, route=N
                     "pixels": [stats["w"], stats["h"]], "seed": seed, "t": t, "format": fmt,
                     "transparent": transparent, "route": route, "created": datetime.datetime.now().isoformat(timespec="seconds"),
                     "problems": problems, "source": source}
-            sidecar(out).write_text(json.dumps(meta, indent=2))
+            if keep_source:
+                sidecar(out).write_text(json.dumps(meta, indent=2))
             results.append({"out": out, "pixels": (stats["w"], stats["h"]), "bytes": len(data), "seed": seed,
                             "t": t, "problems": problems})
     finally:
@@ -541,7 +542,8 @@ def cmd_render(a):
             out.parent.mkdir(parents=True, exist_ok=True)
             out.touch()  # reserve the name so the next job in this run can't take it
     try:
-        results = render(scene, jobs, w, h, scale, fmt, a.quality, a.transparent, a.timeout, route)
+        results = render(scene, jobs, w, h, scale, fmt, a.quality, a.transparent, a.timeout, route,
+                         getattr(a, "keep_source", False))
     except BaseException:
         for out, _, _ in jobs:
             if out.exists() and out.stat().st_size == 0:
@@ -683,7 +685,7 @@ def cmd_render3d(a):
         except Exception as e:
             die(f"jolteon failed on {src}:\n{str(e).strip()[-1500:]}")
         print(f"jolteon {a.engine}: {pw}x{ph} in {time.time() - t0:.1f}s")
-        # pass the still through the normal render: formats, checks and sidecar work as for any scene
+        # pass the still through the normal render: formats and checks work as for any scene
         # text is burned in by one fixed treatment (Montserrat, bottom-left), the same on both Sculpta routes
         text = ""
         if a.title or a.kicker:
@@ -757,6 +759,8 @@ def out_args(r):
     r.add_argument("--timeout", type=float, default=float(os.environ.get("ATELIER_TIMEOUT", 120)),
                    help="seconds to wait for the scene (default 120)")
     r.add_argument("--strict", action="store_true", help="exit 3 when checks find problems")
+    r.add_argument("--keep-source", action="store_true",
+                   help="also save <image>.json with the scene source and settings (off by default: only the image is kept)")
 
 
 if __name__ == "__main__":

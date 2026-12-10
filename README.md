@@ -29,7 +29,7 @@ These are the five starter templates, rendered as they ship.
 | Variations | `--variations 4` renders seeds 1-4. The same seed always gives the same image |
 | Animated scenes | `--at 0,1.5,3` renders the same scene at several moments |
 | Self-checks | Every render is checked for script errors, missing files, blank output, text cut off at the edge, and a "transparent" image that came out opaque. Claude then looks at the image and fixes what's wrong |
-| Reproducible | Every image gets a `.json` sidecar with the full scene source, size, seed and route. Images are never overwritten. Final images go to `$ATELIER_OUT_DIR` (default `~/Atelier-Production`) |
+| Clean output | Only the final image is kept; scratch files are deleted after it is verified. `--keep-source` also saves a `.json` with the scene source, size, seed and route. Images are never overwritten. Final images go to `$ATELIER_OUT_DIR` (default `~/Atelier-Production`) |
 
 ## Install
 

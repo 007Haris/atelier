@@ -136,13 +136,13 @@ A thumbnail must still read at 320 px wide. Fix and re-render until clean.
 
 ## 4. Deliver and clean up
 
-- Final images go to `$ATELIER_OUT_DIR` (default `~/Atelier-Production`) unless the user names a path.
+- Final images go to `$ATELIER_OUT_DIR` (set to `~/EscaNor/Atelier-Production` on this machine; script default `~/Atelier-Production`) unless the user names a path.
 - Give the path(s), size, route, seed, and one line on what could change next.
-- Each image gets a sidecar `<image>.json` with the scene source, size, seed, route and problems, so it can be recreated.
+- Only the image is kept. Pass `--keep-source` only when the user asks to keep the source: it adds `<image>.json` with the scene source, size, seed and route.
 - Images are never overwritten: a taken name gets `-2`, `-3`.
 - **Cleanup:**
-  - After the final image is verified, delete the scratch folder `/tmp/atelier-<name>/`.
-  - Never delete the user's files, the final images or their sidecars.
+  - After the final image is verified, delete the scratch folder `/tmp/atelier-<name>/` (scene, drafts, test renders). They are not needed once the image exists.
+  - Never delete the user's files or the final images.
   - If the render failed or checks still flag problems, keep the scratch folder and say where it is.
 
 ## Rules

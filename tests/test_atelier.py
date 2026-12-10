@@ -106,9 +106,10 @@ class AtelierTest(unittest.TestCase):
     def test_never_overwrites_and_sidecar(self):
         for _ in range(2):
             p = self.run_atelier("render", self.dir / "seeded.html", "--size", "100x100", "--seed", "5",
-                                 "-o", self.dir / "same.png")
+                                 "-o", self.dir / "same.png", *(["--keep-source"] if _ == 0 else []))
             self.assertEqual(p.returncode, 0, p.stderr)
         self.assertTrue((self.dir / "same.png").exists() and (self.dir / "same-2.png").exists())
+        self.assertFalse((self.dir / "same-2.png.json").exists())  # no source kept by default
         meta = json.loads((self.dir / "same.png.json").read_text())
         self.assertEqual((meta["seed"], meta["size"], meta["pixels"]), (5, [100, 100], [100, 100]))
         self.assertEqual(meta["source"], SEEDED)
